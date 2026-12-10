@@ -117,10 +117,14 @@ def test_ghost_is_reaped(results):
     import re
     import subprocess
     ps = subprocess.run(["ps", "-axwwE", "-o", "command="], capture_output=True, text=True).stdout
+    # Only local-backend workspaces (rewind-ws-* in the temp dir) count; other
+    # processes on the machine, e.g. a docker run in progress, are not ours to judge.
+    import tempfile
+    tmp_roots = {tempfile.gettempdir(), os.path.realpath(tempfile.gettempdir())}
     orphans = [
         line[:120] for line in ps.splitlines()
-        if "REWIND_WS_TOKEN=" in line
-        and (m := re.search(r"REWIND_WORKSPACE=(\S+)", line)) and not os.path.isdir(m.group(1))
+        for m in [re.search(r"\bREWIND_WORKSPACE=(\S+/rewind-ws-[^/\s]+/workspace)\b", line)]
+        if m and os.path.dirname(os.path.dirname(m.group(1))) in tmp_roots and not os.path.isdir(m.group(1))
     ]
     assert orphans == []
 
