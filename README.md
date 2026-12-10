@@ -210,24 +210,25 @@ your CI (GitHub Actions)                    dashboard
 | Docker isolation | done |
 | Python repos | done |
 | JavaScript and TypeScript repos | done |
-| GitHub Action runner | planned |
-| Hosted dashboard with history and alerts | planned |
+| GitHub Action runner | planned ([#13](../../issues/13)) |
+| Hosted dashboard with history and alerts | planned ([#14](../../issues/14)) |
 
 ### Security hardening
 
 Already in place: no root and no Linux capabilities in the container, a
 read-only filesystem, Docker's seccomp and AppArmor profiles, no Docker socket,
 memory, CPU and process limits, a network allowlist, and a Colima VM that sees
-only `~/.cache/hindfix`. Next, most useful first:
+only `~/.cache/hindfix`. Next, most useful first (tracked as issues with the
+`security` label):
 
-| Step | What it closes | Size | Status |
+| Step | What it closes | Size | Issue |
 | --- | --- | --- | --- |
-| Network per phase: registries only while installing, the model API only while the agent works, nothing while tests run | Sending code out through an allowed registry (e.g. `npm publish` with the agent's own token) | small | planned |
-| A dedicated Colima VM for hindfix (`colima start -p hindfix`) | A container escape landing in a VM that holds other projects' containers and images | small | planned |
-| gVisor runtime (`runtime = "gvisor"`), on by default for untrusted agents | Linux kernel exploits: each container gets its own user-space kernel | medium | planned |
-| User-namespace remapping in Docker | Root inside the container being root in the VM after an escape | small–medium | planned |
-| Disk limit or watchdog on each workspace | An agent filling the disk by writing into its workspace | small–medium | planned |
-| The proxy holds the real API key and allows only the model API's endpoints | Agents reading their API key, or sending code out through the API with another key | large | planned |
+| Network per phase: registries only while installing, the model API only while the agent works, nothing while tests run | Sending code out through an allowed registry (e.g. `npm publish` with the agent's own token) | small | [#17](../../issues/17) |
+| A dedicated Colima VM for hindfix (`colima start -p hindfix`) | A container escape landing in a VM that holds other projects' containers and images | small | [#1](../../issues/1) |
+| gVisor runtime (`runtime = "gvisor"`), on by default for untrusted agents | Linux kernel exploits: each container gets its own user-space kernel | medium | [#2](../../issues/2) |
+| User-namespace remapping in Docker | Root inside the container being root in the VM after an escape | small–medium | [#3](../../issues/3) |
+| Disk limit or watchdog on each workspace | An agent filling the disk by writing into its workspace | small–medium | [#4](../../issues/4) |
+| The proxy holds the real API key and allows only the model API's endpoints | Agents reading their API key, or sending code out through the API with another key | large | [#5](../../issues/5) |
 
 ## Caveats
 
