@@ -39,11 +39,12 @@ def run(
     agent: List[str] = typer.Option(..., "--agent", help="Agent name (repeatable)."),
     limit: int = typer.Option(10, help="Number of valid tasks to run."),
     task: Optional[List[str]] = typer.Option(None, "--task", help="Only these task ids (repeatable); overrides --limit."),
+    hints: bool = typer.Option(False, "--hints", help="Also list the hidden tests and the code names they use (scored as <agent>+hints)."),
 ) -> None:
     """Run agents on valid tasks and score them."""
     from . import evaluate
 
-    run_dir = evaluate.run_agents(agent, limit=limit, task_ids=task or None)
+    run_dir = evaluate.run_agents(agent, limit=limit, task_ids=task or None, hints=hints)
     typer.echo(f"results in {run_dir}/results.jsonl")
 
 
@@ -69,7 +70,7 @@ def all_(
     """mine, validate, run and report in order."""
     mine(repo, max_commits=max_commits, since=since, keyword_filter=keyword_filter)
     validate(limit=limit)
-    run(agent=agent, limit=limit, task=None)
+    run(agent=agent, limit=limit, task=None, hints=False)
     report()
 
 

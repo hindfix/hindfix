@@ -18,6 +18,7 @@ from pathlib import Path
 
 from . import models
 from .agents import Agent, AgentOutcome, format_run, get_agent, render_prompt
+from .hints import build_hints, render_hints_prompt
 from .models import Config, LanguageProfile, RepoConfig, Result, Task, run_artifact_name
 from .sandbox import (
     RunResult,
@@ -106,14 +107,19 @@ def _head(ws) -> str:
 # ---------------------------------------------------------------- phases
 
 
-def run_agent_phase(sb: Sandbox, repo: Path, task: Task, agent: Agent, cfg: RepoConfig, log: TextLog) -> tuple[AgentOutcome, Captured]:
+def run_agent_phase(
+    sb: Sandbox, repo: Path, task: Task, agent: Agent, cfg: RepoConfig, log: TextLog, hints: bool = False
+) -> tuple[AgentOutcome, Captured]:
     """Prepare the history-free workspace, run the agent, capture its patch."""
     with sb.workspace() as ws:
         export_tree(repo, task.base_commit, ws.workspace)
         init_single_commit(ws.workspace)
         base_sha = _head(ws)  # recorded before the agent can touch .git
         install(sb, ws, cfg, log.child("setup"))  # raises SideFailed
-        ws.prompt_file.write_text(render_prompt(task, ws))
+        if hints:
+            ws.prompt_file.write_text(render_hints_prompt(task, ws.workspace, build_hints(task, repo, cfg.profile)))
+        else:
+            ws.prompt_file.write_text(render_prompt(task, ws))
         outcome = agent.act(sb, ws, task)
         reaped = reap_workspace(ws)  # nothing may keep running past the agent phase
         cap = capture_patch(ws, base_sha, cfg.profile, task.test_files)
@@ -157,14 +163,17 @@ def score(result: Result, task: Task, outcomes: dict[str, str]) -> None:
     result.resolved = result.f2p_total > 0 and result.f2p_passed == result.f2p_total and result.p2p_passed == result.p2p_total
 
 
-def run_one(sb: Sandbox, repo: Path, task: Task, agent: Agent, cfg: RepoConfig, run_id: str, run_dir: Path) -> Result:
-    result = Result(run_id=run_id, task_id=task.task_id, agent=agent.name)
+def run_one(
+    sb: Sandbox, repo: Path, task: Task, agent: Agent, cfg: RepoConfig, run_id: str, run_dir: Path, hints: bool = False
+) -> Result:
+    # with hints the result is scored as a separate entrant, e.g. claude+hints
+    result = Result(run_id=run_id, task_id=task.task_id, agent=agent.name + ("+hints" if hints else ""))
     result.f2p_total, result.p2p_total = len(task.fail_to_pass), len(task.pass_to_pass)
-    name = run_artifact_name(task.task_id, agent.name)
+    name = run_artifact_name(task.task_id, result.agent)
     agent_log, eval_log = TextLog(), TextLog()
     patch = b""
     try:
-        outcome, cap = run_agent_phase(sb, repo, task, agent, cfg, agent_log)
+        outcome, cap = run_agent_phase(sb, repo, task, agent, cfg, agent_log, hints)
         agent_log.parts.append(outcome.log)
         patch = cap.patch
         result.model_patch = patch.decode("utf-8", errors="replace")
@@ -206,6 +215,7 @@ def run_agents(
     config: Config | None = None,
     sb: Sandbox | None = None,
     task_ids: list[str] | None = None,
+    hints: bool = False,
 ) -> Path:
     """Run each agent on up to `limit` valid tasks (newest first). Results are
     appended to results.jsonl as they finish, so a stopped run keeps its progress."""
@@ -229,11 +239,11 @@ def run_agents(
     with (run_dir / "results.jsonl").open("a") as fh:
         for task in tasks:
             for agent in agents:
-                r = run_one(sb, repo, task, agent, config.repo, run_id, run_dir)
+                r = run_one(sb, repo, task, agent, config.repo, run_id, run_dir, hints)
                 fh.write(r.to_json() + "\n")
                 fh.flush()
                 status = "TIMEOUT" if r.timed_out else ("PASS" if r.resolved else "FAIL")
                 extra = f" ({r.error})" if r.error else ""
-                print(f"  {task.task_id} {agent.name}: {status} f2p {r.f2p_passed}/{r.f2p_total} "
+                print(f"  {task.task_id} {r.agent}: {status} f2p {r.f2p_passed}/{r.f2p_total} "
                       f"p2p {r.p2p_passed}/{r.p2p_total} {r.duration_s:.0f}s{extra}", flush=True)
     return run_dir

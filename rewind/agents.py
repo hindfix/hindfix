@@ -12,7 +12,7 @@ import shlex
 from dataclasses import dataclass, field
 from typing import Any
 
-from .models import AgentConfig, Config, Task
+from .models import AgentConfig, Config, Task, clean_statement
 from .sandbox import RunResult, Sandbox, Workspace
 
 PROMPT_TEMPLATE = """You are in a Python repository at {workspace}. A bug has been reported:
@@ -24,7 +24,7 @@ commit. Stop when the fix is complete."""
 
 
 def render_prompt(task: Task, ws: Workspace) -> str:
-    return PROMPT_TEMPLATE.format(workspace=ws.workspace, statement=task.statement.strip())
+    return PROMPT_TEMPLATE.format(workspace=ws.workspace, statement=clean_statement(task.statement))
 
 
 @dataclass

@@ -190,6 +190,22 @@ class Task:
         return cls.from_dict(json.loads(path.read_text()))
 
 
+TRAILER_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]*: .+$")
+
+
+def clean_statement(statement: str) -> str:
+    """The statement as shown to agents: the commit message without its
+    trailing git trailer block (Claude-Session:, Co-Authored-By:,
+    Signed-off-by:, ...). Trailers are metadata, and can carry private links."""
+    lines = statement.strip().splitlines()
+    end = len(lines)
+    while end > 1 and TRAILER_RE.match(lines[end - 1].strip()):
+        end -= 1
+    if end < len(lines) and end > 1 and lines[end - 1].strip() == "":
+        return "\n".join(lines[:end]).strip()
+    return statement.strip()
+
+
 def load_tasks(status: str | None = None) -> list[Task]:
     """All tasks, newest fix first, optionally filtered by status."""
     d = tasks_dir()
