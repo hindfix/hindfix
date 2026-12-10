@@ -95,6 +95,7 @@ class Cell:
     label: str  # text shown
     detail: str = ""  # e.g. "f2p 1/1 · p2p 3/3 · 12.3s"
     links: list[Link] = field(default_factory=list)
+    mixed: bool = False  # repeated attempts disagreed (some passed, some didn't)
 
 
 @dataclass
@@ -117,6 +118,10 @@ class AgentRow:
     cost: str
     tokens: str
     tests_fixed: str = ""  # fail_to_pass tests passed across tasks, e.g. "167/192 (87%)"
+    pass_rate: str = ""  # every attempt counted, e.g. "15/20 (75%)"
+    per_run: str = ""  # each run's own score, oldest first, e.g. "7/10 · 9/10"
+    full_runs: list[str] = field(default_factory=list)  # scores of the largest runs only (for the headline)
+    runs: int = 0  # runs with at least one result for this agent
     pct: float = 0.0  # resolved share 0-100, for the bar width
     builtin: bool = False  # oracle/noop: calibration, not contestants
 
@@ -158,21 +163,48 @@ def _short(sha: str) -> str:
     return sha[:8] if sha else UNKNOWN
 
 
-def collect_latest() -> tuple[list[str], dict[tuple[str, str], tuple[Path, Result]]]:
-    """Run ids read (chronological) and the latest result per (task_id, agent)."""
-    latest: dict[tuple[str, str], tuple[Path, Result]] = {}
+def collect_history() -> tuple[list[str], dict[tuple[str, str], list[tuple[Path, Result]]]]:
+    """Run ids read (chronological) and every result per (task_id, agent), oldest first."""
+    history: dict[tuple[str, str], list[tuple[Path, Result]]] = {}
     run_ids: list[str] = []
     rd = runs_dir()
     if not rd.exists():
-        return run_ids, latest
+        return run_ids, history
     for run_dir in sorted(p for p in rd.iterdir() if p.is_dir()):
         results = load_results(run_dir)
         if not results:
             continue
         run_ids.append(run_dir.name)
         for r in results:
-            latest[(r.task_id, r.agent)] = (run_dir, r)
-    return run_ids, latest
+            history.setdefault((r.task_id, r.agent), []).append((run_dir, r))
+    return run_ids, history
+
+
+def collect_latest() -> tuple[list[str], dict[tuple[str, str], tuple[Path, Result]]]:
+    """Run ids read (chronological) and the latest result per (task_id, agent)."""
+    run_ids, history = collect_history()
+    return run_ids, {k: v[-1] for k, v in history.items()}
+
+
+MAX_RUNS_SHOWN = 4
+
+
+def _per_run(attempts: list[tuple[Path, Result]]) -> tuple[str, int, list[str]]:
+    """For one agent: each run's own score ("7/10 · 9/10", oldest first, last
+    MAX_RUNS_SHOWN runs), the number of runs, and the scores of the runs that
+    covered the most tasks (partial reruns left out), oldest first."""
+    by_run: dict[str, list[Result]] = {}
+    for run_dir, r in attempts:
+        by_run.setdefault(run_dir.name, []).append(r)
+    runs = [(sum(status_of(r) == "pass" for r in rs), len(rs)) for _, rs in sorted(by_run.items())]
+    scores = [f"{k}/{n}" for k, n in runs]
+    shown = scores[-MAX_RUNS_SHOWN:]
+    text = " · ".join(shown)
+    if len(scores) > len(shown):
+        text = f"… {text}"
+    biggest = max((n for _, n in runs), default=0)
+    full = [f"{k}/{n}" for k, n in runs if n == biggest]
+    return text, len(scores), full
 
 
 def _links(run_dir: Path, r: Result, out_dir: Path) -> list[Link]:
@@ -197,6 +229,8 @@ def _headline(rows: list[AgentRow]) -> str:
     if contestants:
         best = contestants[0]
         head = f"{best.agent} resolved {best.resolved} of {best.total} tasks"
+        if len(best.full_runs) > 1:
+            head += f" (per run: {', '.join(best.full_runs[-MAX_RUNS_SHOWN:])})"
         if len(contestants) > 1:
             nxt = contestants[1]
             head += f", {nxt.agent} {nxt.resolved} of {nxt.total}"
@@ -233,9 +267,10 @@ def build_context(out_dir: Path) -> dict:
     reasons = Counter(t.reject_reason or UNKNOWN for t in rejected)
     pending = len(all_tasks) - len(valid) - len(rejected)
 
-    run_ids, latest = collect_latest()
+    run_ids, history = collect_history()
     valid_ids = {t.task_id for t in valid}
-    latest = {k: v for k, v in latest.items() if k[0] in valid_ids}
+    history = {k: v for k, v in history.items() if k[0] in valid_ids}
+    latest = {k: v[-1] for k, v in history.items()}
 
     agents = sorted({agent for _, agent in latest})
     reported: list[Task] = [t for t in valid if any((t.task_id, a) in latest for a in agents)]
@@ -246,6 +281,8 @@ def build_context(out_dir: Path) -> dict:
         rs = [r for (tid, ag), (_, r) in latest.items() if ag == a]
         statuses = [status_of(r) for r in rs]
         resolved = statuses.count("pass")
+        attempts = [hit for (tid, ag), hits in history.items() if ag == a for hit in hits]
+        per_run, runs, full_runs = _per_run(attempts)
         rows.append(
             AgentRow(
                 agent=a,
@@ -260,6 +297,10 @@ def build_context(out_dir: Path) -> dict:
                 tokens=_known_sum([r.tokens for r in rs], lambda v: f"{v:,}"),
                 pct=round(100 * resolved / len(rs), 1) if rs else 0.0,
                 builtin=a in BUILTIN_AGENTS,
+                pass_rate=fraction(sum(status_of(r) == "pass" for _, r in attempts), len(attempts)),
+                per_run=per_run,
+                runs=runs,
+                full_runs=full_runs,
             )
         )
     # contestants first (best first), then the calibration agents
@@ -285,7 +326,14 @@ def build_context(out_dir: Path) -> dict:
                 detail += f" · flagged: {', '.join(r.flags)}"
             if st == "error" and r.error:
                 detail += f" · {_first_line(r.error, 80)}"
-            cells.append(Cell(st, st, detail, _links(run_dir, r, out_dir)))
+            tries = history[(t.task_id, a)]
+            label, mixed = st, False
+            if len(tries) > 1:
+                k = sum(status_of(x) == "pass" for _, x in tries)
+                detail = f"passed {k} of {len(tries)} attempts · latest: {detail}"
+                mixed = 0 < k < len(tries)
+                label = f"{st} {k}/{len(tries)}"
+            cells.append(Cell(st, label, detail, _links(run_dir, r, out_dir), mixed))
         task_rows.append(TaskRow(t.task_id, _fix_date(t.fix_date), _first_line(t.statement), cells))
 
     fix_dates = sorted(_fix_date(t.fix_date) for t in reported if t.fix_date)
@@ -357,12 +405,13 @@ def render_markdown(ctx: dict) -> str:
         L += ["No runs yet.", ""]
     else:
         L += _md_table(
-            ["Agent", "Resolved", "Tests fixed", "Median duration (s)", "Timeouts", "Errors", "Cost (USD)", "Tokens"],
+            ["Agent", "Resolved", "Pass rate (all attempts)", "Per run", "Tests fixed", "Median duration (s)",
+             "Timeouts", "Errors", "Cost (USD)", "Tokens"],
             [
-                [_md(r.agent), r.resolved_str, r.tests_fixed, r.median_duration, str(r.timeouts), str(r.errors), r.cost, r.tokens]
+                [_md(r.agent), r.resolved_str, r.pass_rate, r.per_run, r.tests_fixed, r.median_duration, str(r.timeouts), str(r.errors), r.cost, r.tokens]
                 for r in ctx["scoreboard"]
             ],
-            right={1, 2, 3, 4, 5, 6, 7},
+            right={1, 2, 3, 4, 5, 6, 7, 8, 9},
         )
         L.append("")
 

@@ -161,12 +161,44 @@ def test_scoreboard(state: Path):
     md = report.write_report()[0].read_text()
     rows = _scoreboard_rows(md)
     assert list(rows) == ["claude", "oracle", "noop"]  # contestants by share, then calibration agents
-    # agent, resolved, tests fixed, median, timeouts, errors, cost, tokens
-    assert rows["oracle"] == ["oracle", "3/3 (100%)", "3/3 (100%)", "2.0", "0", "0", "n/a", "n/a"]
+    # agent, resolved (latest per task), pass rate (all attempts), per run, tests fixed,
+    # median, timeouts, errors, cost, tokens
+    assert rows["oracle"] == ["oracle", "3/3 (100%)", "3/4 (75%)", "0/1 · 3/3", "3/3 (100%)", "2.0", "0", "0", "n/a", "n/a"]
     assert rows["claude"] == [
-        "claude", "1/2 (50%)", "1/2 (50%)", "40.0", "0", "1", "$0.50 (1 of 2 known)", "1,000 (1 of 2 known)",
+        "claude", "1/2 (50%)", "1/2 (50%)", "1/2", "1/2 (50%)", "40.0", "0", "1",
+        "$0.50 (1 of 2 known)", "1,000 (1 of 2 known)",
     ]
-    assert rows["noop"] == ["noop", "0/3 (0%)", "0/3 (0%)", "1.0", "1", "0", "n/a", "n/a"]
+    assert rows["noop"] == ["noop", "0/3 (0%)", "0/4 (0%)", "0/1 · 0/3", "0/3 (0%)", "1.0", "1", "0", "n/a", "n/a"]
+
+
+def test_repeated_runs_show_spread(tmp_path: Path, monkeypatch):
+    """Two runs of the same agent: per-run scores in the scoreboard and the
+    headline, and a task whose attempts disagreed is marked."""
+    monkeypatch.chdir(tmp_path)
+    build_fixture_state()
+    t1, t2 = _task(1, STATUS_VALID), _task(2, STATUS_VALID)
+    later = "20991231T000000Z"
+    _write_run(later, [
+        Result(run_id=later, task_id=t1.task_id, agent="claude", f2p_total=1, duration_s=5.0),  # was a pass
+        Result(run_id=later, task_id=t2.task_id, agent="claude", resolved=True, f2p_total=1, f2p_passed=1,
+               duration_s=5.0),  # was an error
+    ])
+    md_path, html_path = report.write_report()
+    md = md_path.read_text()
+    row = _scoreboard_rows(md)["claude"]
+    assert row[1:4] == ["1/2 (50%)", "2/4 (50%)", "1/2 · 1/2"]
+    assert "claude resolved 1 of 2 tasks (per run: 1/2, 1/2)" in md
+    # a partial rerun (one task) is listed per run, but not in the headline
+    rerun = "20991231T120000Z"
+    _write_run(rerun, [Result(run_id=rerun, task_id=t1.task_id, agent="claude", resolved=True, f2p_total=1,
+                              f2p_passed=1, duration_s=5.0)])
+    md = report.write_report()[0].read_text()
+    assert _scoreboard_rows(md)["claude"][3] == "1/2 · 1/2 · 1/1"
+    assert "claude resolved 2 of 2 tasks (per run: 1/2, 1/2)" in md
+    assert "passed 1 of 2 attempts" in md
+    html = html_path.read_text()
+    # claude on both tasks, plus oracle on t1 (failed in the old fixture run, passed in the new one)
+    assert len(re.findall(r'class="cellbox c-\w+ mixed"', html)) == 3
 
 
 def test_every_percentage_has_counts(state: Path):
