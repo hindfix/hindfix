@@ -13,13 +13,47 @@ install_timeout_s = 600
 test_timeout_s = 600
 
 # Built-in agents `noop` and `oracle` need no config.
-# Any other agent is a shell command run with cwd = the workspace.
-# Available env vars: REWIND_WORKSPACE, REWIND_PROMPT_FILE, plus those named in `env`.
-# home = "temp" (default) gives the agent a throwaway HOME; "host" keeps your real HOME.
+#
+# Bring your own agent: any [agents.<name>] table is a shell command run with
+# cwd = the workspace (a history-free git repo at the base commit, deps installed).
+#   cmd        the agent command; read the task from $REWIND_PROMPT_FILE
+#   setup      commands run before cmd (count against timeout_s)
+#   env        "NAME" passes NAME through from your shell if set; "NAME=value" sets it.
+#              Nothing else from your environment reaches the agent.
+#   home       "temp" (default): throwaway HOME. "host": your real HOME (needed
+#              for CLIs that keep their login there).
+#   timeout_s  wall clock for setup + cmd; on timeout the process group gets
+#              SIGINT, then SIGTERM, then SIGKILL.
+# If the agent prints JSON with total_cost_usd / num_turns / usage, rewind records them.
+#
+# Example for another CLI agent:
+# [agents.mine]
+# cmd = 'my-agent --task "$(cat "$REWIND_PROMPT_FILE")" --yes'
+# env = ["MY_AGENT_API_KEY"]
 
+# Claude Code, headless, using the subscription login on this machine (home = "host").
+# Flags checked against claude 2.1.341 --help and code.claude.com docs:
+#   --safe-mode                 no CLAUDE.md, skills, plugins, hooks, MCP; auth still works
+#   --setting-sources local     ignore your user ~/.claude/settings.json (permissions, effort)
+#   --tools / --allowedTools    only these tools exist, and all of them run without asking
+#   --permission-prompts none   anything else is denied, never hangs waiting for a human
+#   --max-budget-usd 1          client-side cost cap per task (notional under a subscription)
 [agents.claude]
 setup = []
-cmd = 'claude -p "$(cat "$REWIND_PROMPT_FILE")" --model sonnet --safe-mode --strict-mcp-config --no-session-persistence --permission-mode acceptEdits --allowedTools "Read,Edit,Write,Bash,Glob,Grep" --output-format json --max-budget-usd 1'
-env = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]
+cmd = '''claude -p "$(cat "$REWIND_PROMPT_FILE")" \
+  --model claude-sonnet-5-5 --effort medium \
+  --safe-mode --strict-mcp-config --setting-sources local \
+  --tools "Read,Edit,Write,Bash,Glob,Grep" --allowedTools "Read,Edit,Write,Bash,Glob,Grep" \
+  --disallowedTools "mcp__*" \
+  --permission-mode acceptEdits --permission-prompts none \
+  --no-session-persistence --output-format json --max-budget-usd 1 < /dev/null'''
+env = [
+  "CLAUDE_CODE_OAUTH_TOKEN",
+  "DISABLE_AUTOUPDATER=1",
+  "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
+  "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
+  "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1",
+  "BASH_DEFAULT_TIMEOUT_MS=300000",
+]
 home = "host"
 timeout_s = 900

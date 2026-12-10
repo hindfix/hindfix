@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>rewind report: {{ repo }}</title>
+<style>
+:root {
+  --bg: #ffffff; --fg: #1d2129; --muted: #5f6673; --line: #e3e6ea; --head: #f5f6f8;
+  --link: #0b5fcc; --code: #f1f3f5;
+  --pass-fg: #116329; --pass-bg: #dcf5e3;
+  --fail-fg: #a40e26; --fail-bg: #fde3e6;
+  --timeout-fg: #7a4b00; --timeout-bg: #fff1cc;
+  --error-fg: #5a2a8a; --error-bg: #efe3fb;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14161a; --fg: #e4e6ea; --muted: #9aa1ad; --line: #2b2f36; --head: #1c1f24;
+    --link: #6aa8ff; --code: #22262c;
+    --pass-fg: #7ee2a0; --pass-bg: #12351f;
+    --fail-fg: #ff9aa8; --fail-bg: #431720;
+    --timeout-fg: #ffd27a; --timeout-bg: #3d2e0a;
+    --error-fg: #d4b2ff; --error-bg: #2f1f45;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--fg);
+  font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+main { max-width: 1200px; margin: 0 auto; padding: 32px 20px 48px; }
+h1 { font-size: 1.6rem; margin: 0 0 4px; }
+h2 { font-size: 1.15rem; margin: 36px 0 12px; }
+a { color: var(--link); }
+code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.9em; }
+code { background: var(--code); padding: 1px 5px; border-radius: 4px; }
+.sub { color: var(--muted); margin: 0 0 20px; }
+dl.meta { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0; }
+dl.meta dt { color: var(--muted); }
+dl.meta dd { margin: 0; overflow-wrap: anywhere; }
+ul.reasons { margin: 4px 0 0; padding-left: 18px; }
+.wrap { overflow: auto; max-height: 80vh; border: 1px solid var(--line); border-radius: 8px; }
+table { border-collapse: separate; border-spacing: 0; width: 100%; }
+th, td { padding: 8px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+tr:last-child td { border-bottom: 0; }
+thead th {
+  position: sticky; top: 0; z-index: 1; background: var(--head);
+  font-weight: 600; font-size: 0.85rem; white-space: nowrap;
+}
+.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+td.task { min-width: 220px; }
+.stmt { display: block; color: var(--muted); font-size: 0.85rem; max-width: 46ch; }
+.badge {
+  display: inline-block; padding: 1px 8px; border-radius: 999px;
+  font-size: 0.8rem; font-weight: 600; white-space: nowrap;
+}
+.badge::before { margin-right: 4px; }
+.s-pass { color: var(--pass-fg); background: var(--pass-bg); }
+.s-pass::before { content: "\2713"; }
+.s-fail { color: var(--fail-fg); background: var(--fail-bg); }
+.s-fail::before { content: "\2717"; }
+.s-timeout { color: var(--timeout-fg); background: var(--timeout-bg); }
+.s-timeout::before { content: "\23F1"; }
+.s-error { color: var(--error-fg); background: var(--error-bg); }
+.s-error::before { content: "!"; }
+.none { color: var(--muted); }
+.detail { display: block; color: var(--muted); font-size: 0.78rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.links { font-size: 0.8rem; }
+.links a + a { margin-left: 6px; }
+.empty { padding: 20px; border: 1px dashed var(--line); border-radius: 8px; color: var(--muted); }
+footer ol { padding-left: 20px; }
+footer li { margin-bottom: 6px; }
+@media (max-width: 640px) {
+  main { padding: 20px 12px 32px; }
+  dl.meta { grid-template-columns: 1fr; gap: 0; }
+  dl.meta dd { margin-bottom: 6px; }
+  th, td { padding: 6px 8px; }
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>rewind report: {{ repo }}</h1>
+  <p class="sub">Generated {{ generated_at }}</p>
+  <dl class="meta">
+    <dt>Source</dt><dd>{{ source }}</dd>
+    <dt>Branch</dt><dd>{{ branch }}</dd>
+    <dt>Commit range</dt><dd><code>{{ commit_range }}</code></dd>
+    <dt>Commits scanned</dt><dd class="mono">{{ commits_scanned }}</dd>
+    <dt>Tasks</dt>
+    <dd>
+      {{ candidates }} candidates, {{ valid }} valid, {{ rejected }} rejected{% if pending %}, {{ pending }} not yet validated{% endif %}
+      {% if reasons %}
+      <ul class="reasons">
+        {% for reason, n in reasons %}<li>{{ reason }}: {{ n }}</li>{% endfor %}
+      </ul>
+      {% endif %}
+    </dd>
+    <dt>Runs included</dt>
+    <dd>{% if run_ids %}{% for r in run_ids %}<code>{{ r }}</code>{% if not loop.last %} {% endif %}{% endfor %}{% else %}none{% endif %}</dd>
+  </dl>
+</header>
+
+<section>
+  <h2>Scoreboard</h2>
+  {% if not scoreboard %}
+  <p class="empty">No runs yet.</p>
+  {% else %}
+  <div class="wrap">
+  <table class="scoreboard">
+    <thead><tr>
+      <th>Agent</th><th class="num">Resolved</th><th class="num">Median duration (s)</th>
+      <th class="num">Timeouts</th><th class="num">Errors</th><th class="num">Cost (USD)</th><th class="num">Tokens</th>
+    </tr></thead>
+    <tbody>
+    {% for r in scoreboard %}
+      <tr>
+        <td><strong>{{ r.agent }}</strong></td>
+        <td class="num">{{ r.resolved_str }}</td>
+        <td class="num">{{ r.median_duration }}</td>
+        <td class="num">{{ r.timeouts }}</td>
+        <td class="num">{{ r.errors }}</td>
+        <td class="num">{{ r.cost }}</td>
+        <td class="num">{{ r.tokens }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% endif %}
+</section>
+
+{% if tasks %}
+<section>
+  <h2>Tasks</h2>
+  <div class="wrap">
+  <table class="tasks">
+    <thead><tr>
+      <th>Task</th><th>Fix date</th>
+      {% for a in agents %}<th>{{ a }}</th>{% endfor %}
+    </tr></thead>
+    <tbody>
+    {% for t in tasks %}
+      <tr>
+        <td class="task"><span class="mono">{{ t.task_id }}</span><span class="stmt" title="{{ t.statement }}">{{ t.statement }}</span></td>
+        <td class="num">{{ t.fix_date }}</td>
+        {% for c in t.cells %}
+        {% if c.status == "none" %}
+        <td><span class="none" title="not run">{{ c.label }}</span></td>
+        {% else %}
+        <td>
+          <span class="badge s-{{ c.status }}" title="{{ c.detail }}">{{ c.label }}</span>
+          <span class="detail">{{ c.detail }}</span>
+          {% if c.links %}<span class="links">{% for lk in c.links %}<a href="{{ lk.href }}">{{ lk.label }}</a>{% endfor %}</span>{% endif %}
+        </td>
+        {% endif %}
+        {% endfor %}
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% endif %}
+
+<footer>
+  <h2>Caveats</h2>
+  <ol>
+    {% for title, body in caveats %}
+    <li><strong>{{ title }}.</strong> {{ body | inline_code }}</li>
+    {% endfor %}
+  </ol>
+</footer>
+</main>
+</body>
+</html>

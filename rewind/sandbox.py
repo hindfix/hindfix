@@ -378,6 +378,12 @@ class _TailBuffer:
         return out
 
 
+def _user_name() -> str:
+    import pwd
+
+    return pwd.getpwuid(os.getuid()).pw_name
+
+
 def _killpg(pgid: int, sig: int) -> None:
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(pgid, sig)
@@ -422,11 +428,15 @@ class LocalSandbox(Sandbox):
             proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             timed_out = True
-            _killpg(pgid, signal.SIGTERM)
-            try:
-                proc.wait(timeout=KILL_GRACE_S)
-            except subprocess.TimeoutExpired:
-                pass
+            # SIGINT first: agents like `claude -p` end the turn and still print
+            # their result JSON (cost, tokens) on SIGINT; SIGTERM loses it.
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                _killpg(pgid, sig)
+                try:
+                    proc.wait(timeout=KILL_GRACE_S)
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
             _killpg(pgid, signal.SIGKILL)
             proc.wait()
         # The leader is gone. Kill anything it left running in its group
@@ -523,6 +533,9 @@ class LocalSandbox(Sandbox):
             "PATH": ":".join(path),
             "VIRTUAL_ENV": str(ws.venv),
             "HOME": str(ws.home) if home == "temp" else os.environ.get("HOME", str(Path.home())),
+            # identity, not secrets: keychain-backed logins (e.g. claude) look up by user
+            "USER": _user_name(),
+            "LOGNAME": _user_name(),
             "PIP_CACHE_DIR": str(_pip_cache_dir()),
             "PIP_DISABLE_PIP_VERSION_CHECK": "1",
             "PYTHONDONTWRITEBYTECODE": "1",

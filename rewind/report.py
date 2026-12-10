@@ -1,0 +1,356 @@
+"""Report stage: turn task files and run results into report.md and report.html.
+
+Reads .rewind/meta.json, .rewind/tasks/*.json and every .rewind/runs/<run_id>/
+in chronological order. For each (task, agent) pair the latest result wins.
+Only valid tasks with at least one result appear in the per-task table.
+"""
+from __future__ import annotations
+
+import os
+import statistics
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+
+import jinja2
+from markupsafe import Markup, escape
+
+from .models import (
+    STATUS_REJECTED,
+    STATUS_VALID,
+    RepoMeta,
+    Result,
+    Task,
+    load_results,
+    load_tasks,
+    runs_dir,
+    state_dir,
+)
+
+UNKNOWN = "unknown"
+NOT_RUN = "—"
+
+CAVEATS = [
+    (
+        "Statement leakage",
+        "Task statements come from commit messages, which can describe the fix itself.",
+    ),
+    (
+        "Memorised fixes",
+        "Public repositories may be in a model's training data. Fix dates are shown; "
+        "use `--since` to restrict mining to recent commits.",
+    ),
+    (
+        "Agents editing tests",
+        "Harmless: evaluation overwrites the test files with the fix commit's versions before scoring.",
+    ),
+    (
+        "Sandbox",
+        "The local (no-Docker) backend does not confine filesystem or network access; "
+        "agents run as the invoking user.",
+    ),
+    (
+        "Costs",
+        "Costs reported by agents running on a subscription login are notional.",
+    ),
+]
+
+
+# ---------------------------------------------------------------- data model
+
+
+@dataclass
+class Link:
+    label: str
+    href: str
+
+
+@dataclass
+class Cell:
+    status: str  # pass | fail | timeout | error | none
+    label: str  # text shown
+    detail: str = ""  # e.g. "f2p 1/1 · p2p 3/3 · 12.3s"
+    links: list[Link] = field(default_factory=list)
+
+
+@dataclass
+class TaskRow:
+    task_id: str
+    fix_date: str
+    statement: str  # first line, for display
+    cells: list[Cell]
+
+
+@dataclass
+class AgentRow:
+    agent: str
+    resolved: int
+    total: int
+    resolved_str: str
+    median_duration: str
+    timeouts: int
+    errors: int
+    cost: str
+    tokens: str
+
+
+def fraction(n: int, d: int) -> str:
+    """Always "n/d (p%)"; percent rounded to the nearest integer."""
+    pct = round(100 * n / d) if d else 0
+    return f"{n}/{d} ({pct}%)"
+
+
+def status_of(r: Result) -> str:
+    if r.timed_out:
+        return "timeout"
+    if r.error:
+        return "error"
+    return "pass" if r.resolved else "fail"
+
+
+def _known_sum(values: list[float | int | None], fmt) -> str:
+    known = [v for v in values if v is not None]
+    if not known:
+        return "n/a"
+    s = fmt(sum(known))
+    if len(known) < len(values):
+        s += f" ({len(known)} of {len(values)} known)"
+    return s
+
+
+def _first_line(text: str, limit: int = 120) -> str:
+    line = next((ln.strip() for ln in (text or "").splitlines() if ln.strip()), "")
+    return line if len(line) <= limit else line[: limit - 1] + "…"
+
+
+def _fix_date(iso: str) -> str:
+    return (iso or "")[:10] or UNKNOWN
+
+
+def _short(sha: str) -> str:
+    return sha[:8] if sha else UNKNOWN
+
+
+def collect_latest() -> tuple[list[str], dict[tuple[str, str], tuple[Path, Result]]]:
+    """Run ids read (chronological) and the latest result per (task_id, agent)."""
+    latest: dict[tuple[str, str], tuple[Path, Result]] = {}
+    run_ids: list[str] = []
+    rd = runs_dir()
+    if not rd.exists():
+        return run_ids, latest
+    for run_dir in sorted(p for p in rd.iterdir() if p.is_dir()):
+        results = load_results(run_dir)
+        if not results:
+            continue
+        run_ids.append(run_dir.name)
+        for r in results:
+            latest[(r.task_id, r.agent)] = (run_dir, r)
+    return run_ids, latest
+
+
+def _links(run_dir: Path, r: Result, out_dir: Path) -> list[Link]:
+    links = []
+    for label, rel in (("patch", r.patch_path), ("log", r.log_path)):
+        if not rel:
+            continue
+        target = run_dir / rel
+        if not target.is_file():
+            continue
+        href = os.path.relpath(target.resolve(), out_dir.resolve())
+        links.append(Link(label, Path(href).as_posix()))
+    return links
+
+
+def build_context(out_dir: Path) -> dict:
+    try:
+        meta: RepoMeta | None = RepoMeta.load()
+    except (FileNotFoundError, TypeError, ValueError):
+        meta = None
+
+    all_tasks = load_tasks()
+    valid = [t for t in all_tasks if t.status == STATUS_VALID]
+    rejected = [t for t in all_tasks if t.status == STATUS_REJECTED]
+    reasons = Counter(t.reject_reason or UNKNOWN for t in rejected)
+    pending = len(all_tasks) - len(valid) - len(rejected)
+
+    run_ids, latest = collect_latest()
+    valid_ids = {t.task_id for t in valid}
+    latest = {k: v for k, v in latest.items() if k[0] in valid_ids}
+
+    agents = sorted({agent for _, agent in latest})
+    reported: list[Task] = [t for t in valid if any((t.task_id, a) in latest for a in agents)]
+
+    # scoreboard
+    rows: list[AgentRow] = []
+    for a in agents:
+        rs = [r for (tid, ag), (_, r) in latest.items() if ag == a]
+        statuses = [status_of(r) for r in rs]
+        resolved = statuses.count("pass")
+        rows.append(
+            AgentRow(
+                agent=a,
+                resolved=resolved,
+                total=len(rs),
+                resolved_str=fraction(resolved, len(rs)),
+                median_duration=f"{statistics.median(r.duration_s for r in rs):.1f}" if rs else NOT_RUN,
+                timeouts=statuses.count("timeout"),
+                errors=statuses.count("error"),
+                cost=_known_sum([r.cost_usd for r in rs], lambda v: f"${v:,.2f}"),
+                tokens=_known_sum([r.tokens for r in rs], lambda v: f"{v:,}"),
+            )
+        )
+    rows.sort(key=lambda r: (-r.resolved, r.agent))
+    agent_order = [r.agent for r in rows]
+
+    # per-task table
+    task_rows: list[TaskRow] = []
+    for t in reported:  # load_tasks: newest fix first
+        cells = []
+        for a in agent_order:
+            hit = latest.get((t.task_id, a))
+            if hit is None:
+                cells.append(Cell("none", NOT_RUN))
+                continue
+            run_dir, r = hit
+            st = status_of(r)
+            detail = f"f2p {r.f2p_passed}/{r.f2p_total}"
+            if r.p2p_total:
+                detail += f" · p2p {r.p2p_passed}/{r.p2p_total}"
+            detail += f" · {r.duration_s:.1f}s"
+            if st == "error" and r.error:
+                detail += f" · {_first_line(r.error, 80)}"
+            cells.append(Cell(st, st, detail, _links(run_dir, r, out_dir)))
+        task_rows.append(TaskRow(t.task_id, _fix_date(t.fix_date), _first_line(t.statement), cells))
+
+    return {
+        "repo": meta.repo if meta else UNKNOWN,
+        "source": meta.source if meta else UNKNOWN,
+        "branch": meta.branch if meta else UNKNOWN,
+        "commit_range": f"{_short(meta.newest_commit)}..{_short(meta.oldest_commit)}" if meta else UNKNOWN,
+        "commits_scanned": meta.commits_scanned if meta else UNKNOWN,
+        "candidates": len(all_tasks),
+        "valid": len(valid),
+        "rejected": len(rejected),
+        "pending": pending,
+        "reasons": sorted(reasons.items(), key=lambda kv: (-kv[1], kv[0])),
+        "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+        "run_ids": run_ids,
+        "agents": agent_order,
+        "scoreboard": rows,
+        "tasks": task_rows,
+        "caveats": CAVEATS,
+    }
+
+
+# ---------------------------------------------------------------- markdown
+
+
+def _md(text: object) -> str:
+    """Make untrusted text safe inside a GFM table cell."""
+    s = str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return s.replace("|", "\\|").replace("\n", " ")
+
+
+def _md_table(header: list[str], rows: list[list[str]], right: set[int] = frozenset()) -> list[str]:
+    align = ["---:" if i in right else "---" for i in range(len(header))]
+    out = ["| " + " | ".join(header) + " |", "| " + " | ".join(align) + " |"]
+    out += ["| " + " | ".join(r) + " |" for r in rows]
+    return out
+
+
+def render_markdown(ctx: dict) -> str:
+    L: list[str] = [f"# rewind report: {_md(ctx['repo'])}", ""]
+    L += [
+        f"- **Source:** {_md(ctx['source'])}",
+        f"- **Branch:** {_md(ctx['branch'])}",
+        f"- **Commit range:** `{ctx['commit_range']}`",
+        f"- **Commits scanned:** {ctx['commits_scanned']}",
+    ]
+    tasks_line = f"- **Tasks:** {ctx['candidates']} candidates, {ctx['valid']} valid, {ctx['rejected']} rejected"
+    if ctx["pending"]:
+        tasks_line += f", {ctx['pending']} not yet validated"
+    L.append(tasks_line)
+    for reason, n in ctx["reasons"]:
+        L.append(f"  - {_md(reason)}: {n}")
+    L.append(f"- **Runs included:** {', '.join(ctx['run_ids']) if ctx['run_ids'] else 'none'}")
+    L.append(f"- **Generated:** {ctx['generated_at']}")
+    L.append("")
+
+    L += ["## Scoreboard", ""]
+    if not ctx["scoreboard"]:
+        L += ["No runs yet.", ""]
+    else:
+        L += _md_table(
+            ["Agent", "Resolved", "Median duration (s)", "Timeouts", "Errors", "Cost (USD)", "Tokens"],
+            [
+                [_md(r.agent), r.resolved_str, r.median_duration, str(r.timeouts), str(r.errors), r.cost, r.tokens]
+                for r in ctx["scoreboard"]
+            ],
+            right={1, 2, 3, 4, 5, 6},
+        )
+        L.append("")
+
+        L += ["## Tasks", ""]
+
+        def cell(c: Cell) -> str:
+            if c.status == "none":
+                return NOT_RUN
+            s = f"**{c.label}** <sub>{_md(c.detail)}</sub>"
+            if c.links:
+                s += " " + " ".join(f"[{lk.label}]({lk.href})" for lk in c.links)
+            return s
+
+        L += _md_table(
+            ["Task", "Fix date", *[_md(a) for a in ctx["agents"]]],
+            [
+                [f"`{t.task_id}`<br><sub>{_md(t.statement)}</sub>", t.fix_date, *[cell(c) for c in t.cells]]
+                for t in ctx["tasks"]
+            ],
+        )
+        L.append("")
+
+    L += ["## Caveats", ""]
+    for i, (title, body) in enumerate(ctx["caveats"], 1):
+        L.append(f"{i}. **{title}.** {body}")
+    L.append("")
+    return "\n".join(L)
+
+
+# ---------------------------------------------------------------- html
+
+
+def _inline_code(text: str) -> Markup:
+    """Escape, then turn `backticked` spans into <code>."""
+    parts = str(escape(text)).split("`")
+    return Markup("".join(f"<code>{p}</code>" if i % 2 else p for i, p in enumerate(parts)))
+
+
+def _env() -> jinja2.Environment:
+    env = jinja2.Environment(
+        loader=jinja2.FileSystemLoader(Path(__file__).parent / "templates"),
+        autoescape=True,
+        trim_blocks=True,
+        lstrip_blocks=True,
+        undefined=jinja2.StrictUndefined,
+    )
+    env.filters["inline_code"] = _inline_code
+    return env
+
+
+def render_html(ctx: dict) -> str:
+    return _env().get_template("report.html.j2").render(**ctx)
+
+
+# ---------------------------------------------------------------- entry point
+
+
+def write_report(out_dir: Path | None = None) -> list[Path]:
+    out_dir = Path(out_dir) if out_dir is not None else state_dir()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ctx = build_context(out_dir)
+    md = out_dir / "report.md"
+    html = out_dir / "report.html"
+    md.write_text(render_markdown(ctx))
+    html.write_text(render_html(ctx))
+    return [md, html]
