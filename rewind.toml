@@ -1,0 +1,22 @@
+# rewind configuration. Read from the current directory.
+
+[repo]
+# Interpreter used to create each workspace venv: resolved as python<version> on PATH.
+python = "3.12"
+install = "pip install -e . && pip install pytest"
+# {junit} and {files} are filled in by rewind.
+test = "python -m pytest -q -p no:cacheprovider --junitxml={junit} {files}"
+install_timeout_s = 600
+test_timeout_s = 600
+
+# Built-in agents `noop` and `oracle` need no config.
+# Any other agent is a shell command run with cwd = the workspace.
+# Available env vars: REWIND_WORKSPACE, REWIND_PROMPT_FILE, plus those named in `env`.
+# home = "temp" (default) gives the agent a throwaway HOME; "host" keeps your real HOME.
+
+[agents.claude]
+setup = []
+cmd = 'claude -p "$(cat "$REWIND_PROMPT_FILE")" --model sonnet --safe-mode --strict-mcp-config --no-session-persistence --permission-mode acceptEdits --allowedTools "Read,Edit,Write,Bash,Glob,Grep" --output-format json --max-budget-usd 1'
+env = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]
+home = "host"
+timeout_s = 900

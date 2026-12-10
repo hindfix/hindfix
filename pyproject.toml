@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rewind"
+version = "0.1.0"
+description = "Turn a Git repo's own bug-fix history into a benchmark for coding agents"
+requires-python = ">=3.11"
+dependencies = ["typer>=0.12", "jinja2>=3.1"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+rewind = "rewind.cli:app"
+
+[tool.setuptools]
+packages = ["rewind"]
+
+[tool.setuptools.package-data]
+rewind = ["templates/*.j2"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
