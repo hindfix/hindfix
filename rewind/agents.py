@@ -7,6 +7,7 @@ ws.workspace. It does not commit; evaluate.py captures the diff afterwards.
 from __future__ import annotations
 
 import json
+import re
 import shlex
 from dataclasses import dataclass, field
 from typing import Any
@@ -203,6 +204,8 @@ BUILTIN: dict[str, type[Agent]] = {"noop": NoopAgent, "oracle": OracleAgent}
 
 
 def get_agent(name: str, config: Config) -> Agent:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name):
+        raise ValueError(f"agent name {name!r}: use letters, digits, ., _ and - only")
     if name in BUILTIN:
         return BUILTIN[name]()
     if name in config.agents:

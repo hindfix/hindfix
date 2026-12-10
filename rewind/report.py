@@ -43,12 +43,17 @@ CAVEATS = [
     ),
     (
         "Agents editing tests",
-        "Harmless: evaluation overwrites the test files with the fix commit's versions before scoring.",
+        "Harmless: test files and test-harness files (conftest.py, pytest.ini, sitecustomize.py and the like) "
+        "are dropped from the model patch, and evaluation restores the fix commit's tests after install. "
+        "Edits to packaging config are kept but flagged on the task.",
     ),
     (
         "Sandbox",
-        "The local (no-Docker) backend does not confine filesystem or network access; "
-        "agents run as the invoking user.",
+        "The local (no-Docker) backend does not confine filesystem or network access: agents run as the "
+        "invoking user. An agent that goes looking can find the rewind process's directory, which holds "
+        "the task files and the real fix, and its own source code can still hook the test run. "
+        "Leftover agent processes are killed before scoring. Treat scores of agents you don't trust as "
+        "unverified until the Docker backend lands.",
     ),
     (
         "Costs",
@@ -256,6 +261,8 @@ def build_context(out_dir: Path) -> dict:
             if r.p2p_total:
                 detail += f" · p2p {r.p2p_passed}/{r.p2p_total}"
             detail += f" · {r.duration_s:.1f}s"
+            if r.flags:
+                detail += f" · flagged: {', '.join(r.flags)}"
             if st == "error" and r.error:
                 detail += f" · {_first_line(r.error, 80)}"
             cells.append(Cell(st, st, detail, _links(run_dir, r, out_dir)))

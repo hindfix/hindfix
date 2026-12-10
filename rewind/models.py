@@ -58,6 +58,22 @@ class LanguageProfile:
     env_setup: str  # "venv" (python venv per workspace) or "none"
     install: str  # default install command
     test: str  # default test command; {junit} and {files} are filled in
+    # File-name globs a model patch may not change: they control how tests run
+    # (a planted one can force every test to pass). Dropped from the patch.
+    harness_globs: tuple[str, ...] = ()
+    # File-name globs a model patch may change but that are flagged in results
+    # (packaging/build config can run code at install time).
+    config_globs: tuple[str, ...] = ()
+
+    def _matches(self, path: str, globs: tuple[str, ...]) -> bool:
+        return any(fnmatch.fnmatch(Path(path).name, g) for g in globs)
+
+    def is_protected_file(self, path: str) -> bool:
+        """Never taken from a model patch: test files and test-harness config."""
+        return self.is_test_file(path) or self._matches(path, self.harness_globs)
+
+    def is_config_file(self, path: str) -> bool:
+        return self._matches(path, self.config_globs)
 
     def is_test_file(self, path: str) -> bool:
         parts = Path(path).parts
@@ -86,6 +102,9 @@ PYTHON = LanguageProfile(
     env_setup="venv",
     install="pip install -e . && pip install pytest",
     test="python -m pytest -q -p no:cacheprovider --junitxml={junit} {files}",
+    harness_globs=("conftest.py", "pytest.ini", "tox.ini", ".pytest.ini", "sitecustomize.py",
+                   "usercustomize.py", "*.pth"),
+    config_globs=("setup.py", "setup.cfg", "pyproject.toml", "requirements*.txt", "MANIFEST.in"),
 )
 
 # Defined so the shape is proven; not exercised end to end yet.
@@ -99,6 +118,8 @@ JAVASCRIPT = LanguageProfile(
     install="npm ci",
     # needs jest-junit; for vitest use: npx vitest run --reporter=junit --outputFile={junit} {files}
     test="JEST_JUNIT_OUTPUT_FILE={junit} npx jest --ci --reporters=default --reporters=jest-junit {files}",
+    harness_globs=("jest.config.*", "vitest.config.*", "vitest.workspace.*", "babel.config.*", ".babelrc"),
+    config_globs=("package.json", "package-lock.json", "tsconfig*.json", "pnpm-lock.yaml", "yarn.lock"),
 )
 
 PROFILES: dict[str, LanguageProfile] = {p.name: p for p in (PYTHON, JAVASCRIPT)}
@@ -131,6 +152,7 @@ REJECT_INSTALL_FAILED = "install_failed"
 REJECT_NO_FAILING_TEST = "no_failing_test"
 REJECT_FLAKY = "flaky"
 REJECT_TIMEOUT = "timeout"
+REJECT_HARNESS_ERROR = "harness_error"  # git/tree problem, e.g. a submodule test path
 
 
 @dataclass
@@ -232,6 +254,8 @@ class Result:
     error: str | None = None
     # extra (not in the spec's minimum, harmless to readers)
     turns: int | None = None
+    # integrity notes, e.g. "excluded:conftest.py", "touched:pyproject.toml", "reaped:2"
+    flags: list[str] = field(default_factory=list)
     log_path: str | None = None
     patch_path: str | None = None
 
@@ -261,7 +285,13 @@ def load_results(run_dir: Path) -> list[Result]:
     p = run_dir / "results.jsonl"
     if not p.exists():
         return []
-    return [Result.from_dict(json.loads(line)) for line in p.read_text().splitlines() if line.strip()]
+    out = []
+    for line in p.read_text(errors="replace").splitlines():
+        try:
+            out.append(Result.from_dict(json.loads(line)))
+        except (ValueError, TypeError):
+            continue  # blank or partial line (run killed mid-write)
+    return out
 
 
 # ---------------------------------------------------------------- config
@@ -326,6 +356,7 @@ def git(repo: Path | str, *args: str, check: bool = True, timeout: float = 300) 
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,
+        errors="replace",  # non-UTF-8 diffs must not crash mining
         timeout=timeout,
     )
     if check and proc.returncode != 0:

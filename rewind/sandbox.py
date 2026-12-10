@@ -22,6 +22,7 @@ import abc
 import contextlib
 import os
 import re
+import secrets
 import shlex
 import shutil
 import signal
@@ -64,6 +65,9 @@ class Workspace:
     venv: Path
     task_dir: Path
     home: Path
+    # Random per-workspace token, exported to every process as REWIND_WS_TOKEN
+    # so processes that escaped their group can still be found and reaped.
+    token: str = ""
 
     @property
     def prompt_file(self) -> Path:
@@ -281,6 +285,47 @@ def init_single_commit(dest: Path) -> None:
     g("commit", "-q", "--no-verify", "--allow-empty", "-m", "base")
 
 
+def host_git(dest: Path, *args: str, timeout: float = 300) -> subprocess.CompletedProcess:
+    """Run the host's git (absolute path, isolated config, hooks off) in dest.
+    Used for steps the agent must not influence: patch capture and integrity
+    checks. A `git` the agent planted on PATH (e.g. in the venv) is not used."""
+    exe = shutil.which("git", path=os.environ.get("PATH", ":".join(SYSTEM_PATH))) or "/usr/bin/git"
+    return subprocess.run(
+        [exe, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+         "-c", "user.name=rewind", "-c", "user.email=rewind@localhost", "-C", str(dest), *args],
+        env=_isolated_git_env(), capture_output=True, timeout=timeout,
+    )
+
+
+def reap_workspace(ws: Workspace) -> list[int]:
+    """Kill every process that still belongs to `ws`: carries its token in
+    its environment, or has a file or cwd under ws.root. Catches processes
+    that left their process group (setsid, double fork). A process that both
+    scrubbed its environment and left the directory still escapes; only a
+    container or separate user closes that. Returns the pids killed."""
+    pids: set[int] = set()
+    if ws.token:
+        flags = ["-axwwE"] if sys.platform == "darwin" else ["axeww"]
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            ps = subprocess.run(["ps", *flags, "-o", "pid=,command="], capture_output=True,
+                                text=True, errors="replace", timeout=30)
+            for line in ps.stdout.splitlines():
+                if f"REWIND_WS_TOKEN={ws.token}" in line:
+                    with contextlib.suppress(ValueError):
+                        pids.add(int(line.split(None, 1)[0]))
+    lsof = shutil.which("lsof") or "/usr/sbin/lsof"
+    if os.path.exists(lsof):
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            out = subprocess.run([lsof, "-t", "+D", str(ws.root)], capture_output=True,
+                                 text=True, timeout=60)
+            pids.update(int(p) for p in out.stdout.split() if p.isdigit())
+    pids.discard(os.getpid())
+    for pid in pids:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(pid, signal.SIGKILL)
+    return sorted(pids)
+
+
 def default_sandbox() -> Sandbox:
     """The backend selected for this run. Today always LocalSandbox."""
     return LocalSandbox()
@@ -477,12 +522,14 @@ class LocalSandbox(Sandbox):
                 venv=root / "venv",
                 task_dir=root / "task",
                 home=root / "home",
+                token=secrets.token_hex(16),
             )
             for d in (ws.workspace, ws.task_dir, ws.home, root / "tmp"):
                 d.mkdir()
             yield ws
         finally:
             if root is not None:
+                reap_workspace(ws)
                 _force_rmtree(root)
             self._active = False
 
@@ -545,6 +592,7 @@ class LocalSandbox(Sandbox):
             "REWIND_PROMPT_FILE": str(ws.prompt_file),
             # temp files stay inside the workspace root and are deleted with it
             "TMPDIR": str(ws.root / "tmp"),
+            "REWIND_WS_TOKEN": ws.token,
         }
         for name in passthrough:
             if name in os.environ:

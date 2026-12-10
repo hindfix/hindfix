@@ -12,14 +12,23 @@ Per task and agent:
 """
 from __future__ import annotations
 
-import shlex
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
 from . import models
 from .agents import Agent, AgentOutcome, format_run, get_agent, render_prompt
-from .models import Config, RepoConfig, Result, Task, run_artifact_name
-from .sandbox import RunResult, Sandbox, default_sandbox, export_tree, init_single_commit, overlay_files
+from .models import Config, LanguageProfile, RepoConfig, Result, Task, run_artifact_name
+from .sandbox import (
+    RunResult,
+    Sandbox,
+    default_sandbox,
+    export_tree,
+    host_git,
+    init_single_commit,
+    overlay_files,
+    reap_workspace,
+)
 from .validate import PASSED, SideFailed, _exists_at, install, run_tests
 
 
@@ -47,44 +56,97 @@ def runnable_test_files(task: Task, repo: Path, cfg: RepoConfig) -> list[str]:
     return [f for f in task.test_files if cfg.profile.is_runnable_test_file(f) and _exists_at(repo, task.fix_commit, f)]
 
 
-def capture_patch(sb: Sandbox, ws, test_files: list[str]) -> tuple[str, RunResult]:
-    excludes = " ".join(shlex.quote(f":(exclude){f}") for f in test_files)
-    cmd = f"git add -A && git diff --cached --binary HEAD -- . {excludes}"
-    r = sb.run(cmd, ws.workspace, sb.env(ws), timeout=120)
-    return (r.stdout if r.exit_code == 0 else ""), r
+@dataclass
+class Captured:
+    patch: bytes = b""
+    flags: list[str] = field(default_factory=list)
+    error: str | None = None
+
+
+def capture_patch(ws, base_sha: str, profile: LanguageProfile, task_files: list[str]) -> Captured:
+    """Diff the agent's workspace against the recorded base commit with the
+    host's git, as bytes (no truncation, no decoding). Test files and
+    test-harness files are dropped (flagged); packaging config is kept but flagged."""
+    cap = Captured()
+    r = host_git(ws.workspace, "add", "-A")
+    if r.returncode != 0:
+        cap.error = f"patch capture failed: git add: {r.stderr.decode(errors='replace').strip()[:200]}"
+        return cap
+    r = host_git(ws.workspace, "diff", "--cached", "--name-only", "-z", "--no-renames", base_sha)
+    if r.returncode != 0:
+        cap.error = f"patch capture failed: git diff: {r.stderr.decode(errors='replace').strip()[:200]}"
+        return cap
+    changed = [p for p in r.stdout.decode(errors="surrogateescape").split("\0") if p]
+    keep = []
+    for p in changed:
+        if p in task_files or profile.is_protected_file(p):
+            cap.flags.append(f"excluded:{p}")
+        else:
+            keep.append(p)
+            if profile.is_config_file(p):
+                cap.flags.append(f"touched:{p}")
+    if keep:
+        out = ws.task_dir / "model.patch"
+        r = host_git(ws.workspace, "diff", "--cached", "--binary", "--no-renames", f"--output={out}",
+                     base_sha, "--", *keep)
+        if r.returncode != 0:
+            cap.error = f"patch capture failed: {r.stderr.decode(errors='replace').strip()[:200]}"
+            return cap
+        cap.patch = out.read_bytes()
+    return cap
+
+
+def _head(ws) -> str:
+    r = host_git(ws.workspace, "rev-parse", "HEAD")
+    if r.returncode != 0:
+        raise RuntimeError("could not read the workspace base commit")
+    return r.stdout.decode().strip()
 
 
 # ---------------------------------------------------------------- phases
 
 
-def run_agent_phase(sb: Sandbox, repo: Path, task: Task, agent: Agent, cfg: RepoConfig, log: TextLog) -> tuple[AgentOutcome, str]:
-    """Prepare the history-free workspace, run the agent, return (outcome, model patch)."""
+def run_agent_phase(sb: Sandbox, repo: Path, task: Task, agent: Agent, cfg: RepoConfig, log: TextLog) -> tuple[AgentOutcome, Captured]:
+    """Prepare the history-free workspace, run the agent, capture its patch."""
     with sb.workspace() as ws:
         export_tree(repo, task.base_commit, ws.workspace)
         init_single_commit(ws.workspace)
+        base_sha = _head(ws)  # recorded before the agent can touch .git
         install(sb, ws, cfg, log.child("setup"))  # raises SideFailed
         ws.prompt_file.write_text(render_prompt(task, ws))
         outcome = agent.act(sb, ws, task)
-        patch, r = capture_patch(sb, ws, task.test_files)
-        log.add("capture patch", RunResult(r.cmd, r.exit_code, f"<{len(patch)} bytes>", r.stderr, r.duration_s, r.timed_out))
-        return outcome, patch
+        reaped = reap_workspace(ws)  # nothing may keep running past the agent phase
+        cap = capture_patch(ws, base_sha, cfg.profile, task.test_files)
+        if reaped:
+            cap.flags.append(f"reaped:{len(reaped)}")
+        log.note(f"captured patch: {len(cap.patch)} bytes; flags: {', '.join(cap.flags) or 'none'}"
+                 + (f"; {cap.error}" if cap.error else ""))
+        return outcome, cap
 
 
-def evaluate_patch(sb: Sandbox, repo: Path, task: Task, patch: str, cfg: RepoConfig, log: TextLog) -> dict[str, str]:
-    """Fresh workspace: base + patch + fix-commit tests. Returns test outcomes.
-    Raises SideFailed("patch_apply_failed") if the patch does not apply."""
+def evaluate_patch(sb: Sandbox, repo: Path, task: Task, patch: bytes, cfg: RepoConfig, log: TextLog) -> dict[str, str]:
+    """Fresh workspace: base + patch, install, THEN the fix-commit test files
+    (so install-time code can't rewrite them), then an integrity check right
+    before the tests run. Returns test outcomes.
+    Raises SideFailed(patch_apply_failed | workspace_tampered | install_failed | timeout)."""
     with sb.workspace() as ws:
         export_tree(repo, task.base_commit, ws.workspace)
         init_single_commit(ws.workspace)
         if patch.strip():
             pfile = ws.task_dir / "model.patch"
-            pfile.write_text(patch)
-            r = sb.run(f"git apply --whitespace=nowarn {shlex.quote(str(pfile))}", ws.workspace, sb.env(ws), timeout=120)
-            log.add("eval apply patch", r)
-            if r.exit_code != 0:
+            pfile.write_bytes(patch)
+            r = host_git(ws.workspace, "apply", "--whitespace=nowarn", str(pfile))
+            log.note(f"eval apply patch: exit {r.returncode} {r.stderr.decode(errors='replace').strip()}")
+            if r.returncode != 0:
                 raise SideFailed("patch_apply_failed")
-        overlay_files(repo, task.fix_commit, task.test_files, ws.workspace)
         env = install(sb, ws, cfg, log.child("eval"))
+        overlay_files(repo, task.fix_commit, task.test_files, ws.workspace)
+        # snapshot, then verify nothing changed it before the tests start
+        host_git(ws.workspace, "add", "-A")
+        host_git(ws.workspace, "commit", "-q", "--no-verify", "--allow-empty", "-m", "eval")
+        status = host_git(ws.workspace, "status", "--porcelain", "--untracked-files=all")
+        if status.returncode != 0 or status.stdout.strip():
+            raise SideFailed("workspace_tampered", status.stdout.decode(errors="replace")[:300])
         return run_tests(sb, ws, env, cfg, runnable_test_files(task, repo, cfg), log.child("eval"), "tests")
 
 
@@ -100,16 +162,20 @@ def run_one(sb: Sandbox, repo: Path, task: Task, agent: Agent, cfg: RepoConfig, 
     result.f2p_total, result.p2p_total = len(task.fail_to_pass), len(task.pass_to_pass)
     name = run_artifact_name(task.task_id, agent.name)
     agent_log, eval_log = TextLog(), TextLog()
+    patch = b""
     try:
-        outcome, patch = run_agent_phase(sb, repo, task, agent, cfg, agent_log)
+        outcome, cap = run_agent_phase(sb, repo, task, agent, cfg, agent_log)
         agent_log.parts.append(outcome.log)
-        result.model_patch = patch
+        patch = cap.patch
+        result.model_patch = patch.decode("utf-8", errors="replace")
+        result.flags = cap.flags
         result.duration_s = round(outcome.duration_s, 2)
         result.timed_out = outcome.timed_out
         result.exit_code = outcome.exit_code
         result.cost_usd, result.tokens, result.turns = outcome.cost_usd, outcome.tokens, outcome.turns
-        result.error = outcome.error
-        score(result, task, evaluate_patch(sb, repo, task, patch, cfg, eval_log))
+        result.error = outcome.error or cap.error
+        if cap.error is None:
+            score(result, task, evaluate_patch(sb, repo, task, patch, cfg, eval_log))
     except SideFailed as e:
         result.error = f"{e.reason}{': ' + e.detail if e.detail else ''}"
         result.resolved = False
@@ -117,13 +183,16 @@ def run_one(sb: Sandbox, repo: Path, task: Task, agent: Agent, cfg: RepoConfig, 
         result.error = f"harness error: {type(e).__name__}: {e}"
         result.resolved = False
 
-    (run_dir / "patches").mkdir(parents=True, exist_ok=True)
-    (run_dir / "logs").mkdir(parents=True, exist_ok=True)
-    (run_dir / "patches" / f"{name}.diff").write_text(result.model_patch)
-    (run_dir / "logs" / f"{name}.log").write_text(agent_log.text())
-    (run_dir / "logs" / f"{name}.eval.log").write_text(eval_log.text())
-    result.patch_path = f"patches/{name}.diff"
-    result.log_path = f"logs/{name}.log"
+    try:
+        (run_dir / "patches").mkdir(parents=True, exist_ok=True)
+        (run_dir / "logs").mkdir(parents=True, exist_ok=True)
+        (run_dir / "patches" / f"{name}.diff").write_bytes(patch)
+        (run_dir / "logs" / f"{name}.log").write_text(agent_log.text(), errors="replace")
+        (run_dir / "logs" / f"{name}.eval.log").write_text(eval_log.text(), errors="replace")
+        result.patch_path = f"patches/{name}.diff"
+        result.log_path = f"logs/{name}.log"
+    except OSError as e:
+        result.error = result.error or f"harness error: writing artifacts: {e}"
     return result
 
 

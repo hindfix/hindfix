@@ -268,7 +268,7 @@ def test_html_well_formed(state: Path):
 def test_caveats(state: Path):
     for p in report.write_report():
         text = p.read_text()
-        for needle in ("commit messages", "training data", "--since", "overwrites", "no-Docker", "subscription"):
+        for needle in ("commit messages", "training data", "--since", "restores", "conftest.py", "no-Docker", "subscription"):
             assert needle in text, (p.name, needle)
 
 

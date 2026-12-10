@@ -22,6 +22,7 @@ from pathlib import Path
 from . import models
 from .models import (
     REJECT_FLAKY,
+    REJECT_HARNESS_ERROR,
     REJECT_INSTALL_FAILED,
     REJECT_NO_FAILING_TEST,
     REJECT_TIMEOUT,
@@ -31,7 +32,7 @@ from .models import (
     RepoConfig,
     Task,
 )
-from .sandbox import RunResult, Sandbox, Workspace, default_sandbox, export_tree, overlay_files
+from .sandbox import RunResult, Sandbox, Workspace, default_sandbox, export_tree, init_single_commit, overlay_files
 
 PASSED = "passed"
 
@@ -126,13 +127,14 @@ def run_tests(
 
 def run_side(sb: Sandbox, repo: Path, task: Task, side: str, cfg: RepoConfig, files: list[str], log: "Log") -> SideOutcome:
     out = SideOutcome()
+    # Same shape as evaluation: tree + one-commit .git, install, then (side A)
+    # the fix-commit test files, so validate and evaluate see the same thing.
     with sb.workspace() as ws:
-        if side == "B":
-            export_tree(repo, task.fix_commit, ws.workspace)
-        else:
-            export_tree(repo, task.base_commit, ws.workspace)
-            overlay_files(repo, task.fix_commit, task.test_files, ws.workspace)
+        export_tree(repo, task.fix_commit if side == "B" else task.base_commit, ws.workspace)
+        init_single_commit(ws.workspace)
         env = install(sb, ws, cfg, log.child(side))
+        if side == "A":
+            overlay_files(repo, task.fix_commit, task.test_files, ws.workspace)
         for i in range(2):
             out.runs.append(run_tests(sb, ws, env, cfg, files, log.child(side), f"test{i + 1}"))
     return out
@@ -194,6 +196,11 @@ def validate_task(task: Task, repo: Path, cfg: RepoConfig, sb: Sandbox | None = 
         if e.detail:
             log.directory.mkdir(parents=True, exist_ok=True)
             (log.directory / "reason.txt").write_text(f"{e.reason}: {e.detail}\n")
+    except Exception as e:  # noqa: BLE001 - one odd commit must not stop validation
+        task.status, task.reject_reason = STATUS_REJECTED, REJECT_HARNESS_ERROR
+        task.fail_to_pass, task.pass_to_pass = [], []
+        log.directory.mkdir(parents=True, exist_ok=True)
+        (log.directory / "reason.txt").write_text(f"{REJECT_HARNESS_ERROR}: {type(e).__name__}: {e}\n")
     task.save()
     return task
 
