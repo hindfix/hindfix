@@ -48,18 +48,34 @@ CAVEATS = [
         "Edits to packaging config are kept but flagged on the task.",
     ),
     (
-        "Sandbox",
-        "The local (no-Docker) backend does not confine filesystem or network access: agents run as the "
-        "invoking user. An agent that goes looking can find the rewind process's directory, which holds "
-        "the task files and the real fix, and its own source code can still hook the test run. "
-        "Leftover agent processes are killed before scoring. Treat scores of agents you don't trust as "
-        "unverified until the Docker backend lands.",
-    ),
-    (
         "Costs",
         "Costs reported by agents running on a subscription login are notional.",
     ),
 ]
+
+
+SANDBOX_LOCAL = (
+    "The local backend does not confine filesystem or network access: agents run as the invoking user. "
+    "An agent that goes looking can find the rewind process's directory, which holds the task files and "
+    "the real fix. Leftover agent processes are killed before scoring. Treat local scores of agents you "
+    "don't trust as unverified; run them with `--sandbox docker`."
+)
+SANDBOX_DOCKER = (
+    "Agents ran in a container per task, as an unprivileged user with no capabilities, seeing only the "
+    "workspace, the prompt, its venv and a throwaway HOME: not the host, not rewind's task files or the "
+    "real fix. The network stays open (agents call their APIs), and the agent's own source changes still "
+    "run inside the test process, as they must."
+)
+
+
+def _with_sandbox_caveat(caveats: list, backends: set[str]) -> list:
+    if backends == {"docker"}:
+        text = SANDBOX_DOCKER
+    elif "docker" in backends:
+        text = "Mixed runs. " + SANDBOX_DOCKER + " Some results ran on the local backend: " + SANDBOX_LOCAL
+    else:
+        text = SANDBOX_LOCAL
+    return [*caveats, ("Sandbox", text)]
 
 
 # ---------------------------------------------------------------- data model
@@ -291,7 +307,7 @@ def build_context(out_dir: Path) -> dict:
         "agents": agent_order,
         "scoreboard": rows,
         "tasks": task_rows,
-        "caveats": CAVEATS,
+        "caveats": _with_sandbox_caveat(CAVEATS, {r.sandbox for _, r in latest.values() if r.agent not in BUILTIN_AGENTS}),
     }
 
 

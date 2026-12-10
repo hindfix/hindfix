@@ -274,6 +274,7 @@ class Result:
     flags: list[str] = field(default_factory=list)
     log_path: str | None = None
     patch_path: str | None = None
+    sandbox: str = "local"  # backend the agent ran under: local | docker
 
     def to_json(self) -> str:
         return json.dumps(asdict(self))
@@ -339,13 +340,29 @@ class AgentConfig:
     setup: list[str] = field(default_factory=list)
     env: list[str] = field(default_factory=list)
     timeout_s: int = 900
-    home: str = "temp"  # "temp" or "host"
+    home: str = "temp"  # "temp" or "host" (local backend only; docker always uses a temp HOME)
+    # Commands baked (as root) into the agent's image on the docker backend, before `setup`.
+    # Ignored by the local backend, so one agent definition serves both.
+    docker_setup: list[str] = field(default_factory=list)
+
+
+@dataclass
+class SandboxConfig:
+    """[sandbox] in rewind.toml. backend: "local" (default) or "docker".
+    The rest applies to docker only."""
+
+    backend: str = "local"
+    network: str = "bridge"  # "none" cuts the network (agents that call an API need it)
+    memory: str = "4g"
+    cpus: float = 2.0
+    pids_limit: int = 2048
 
 
 @dataclass
 class Config:
     repo: RepoConfig = field(default_factory=RepoConfig)
     agents: dict[str, AgentConfig] = field(default_factory=dict)
+    sandbox: SandboxConfig = field(default_factory=SandboxConfig)
 
 
 def load_config(path: Path | None = None) -> Config:
@@ -360,7 +377,9 @@ def load_config(path: Path | None = None) -> Config:
         name: AgentConfig(name=name, **{k: v for k, v in a.items() if k in agent_fields})
         for name, a in raw.get("agents", {}).items()
     }
-    return Config(repo=repo, agents=agents)
+    sb_fields = {f.name for f in fields(SandboxConfig)}
+    sandbox = SandboxConfig(**{k: v for k, v in raw.get("sandbox", {}).items() if k in sb_fields})
+    return Config(repo=repo, agents=agents, sandbox=sandbox)
 
 
 # ---------------------------------------------------------------- git (host side)

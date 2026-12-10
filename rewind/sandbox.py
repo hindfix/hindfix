@@ -68,10 +68,16 @@ class Workspace:
     # Random per-workspace token, exported to every process as REWIND_WS_TOKEN
     # so processes that escaped their group can still be found and reaped.
     token: str = ""
+    # The workspace path as the agent sees it (a container path under Docker).
+    agent_workspace: str = ""
 
     @property
     def prompt_file(self) -> Path:
         return self.task_dir / "prompt.txt"
+
+    @property
+    def agent_path(self) -> str:
+        return self.agent_workspace or str(self.workspace)
 
 
 class Sandbox(abc.ABC):
@@ -90,8 +96,17 @@ class Sandbox(abc.ABC):
         process group, set timed_out=True and exit_code=None. Never raises for
         non-zero exit or timeout."""
 
+    # True when agent `setup` commands are baked into the workspace image, so
+    # agents must not run them again at act time.
+    bakes_setup: bool = False
+    name: str = "local"
+
+    def reap(self, ws: Workspace) -> list[int]:
+        """Kill every process still running for `ws` (after the agent phase)."""
+        return reap_workspace(ws)
+
     @abc.abstractmethod
-    def workspace(self) -> contextlib.AbstractContextManager[Workspace]:
+    def workspace(self, image_setup: Sequence[str] = ()) -> contextlib.AbstractContextManager[Workspace]:
         """Context manager: create a fresh workspace root (layout above) and
         delete it entirely on exit, even on error."""
 
@@ -345,7 +360,8 @@ def sweep_stale_workspaces(max_age_s: float = 3600) -> list[Path]:
     dead, or it has no owner file and is older than max_age_s. Workspaces of
     live rewind processes are never touched."""
     removed = []
-    for root in Path(tempfile.gettempdir()).glob("rewind-ws-*"):
+    roots = [*Path(tempfile.gettempdir()).glob("rewind-ws-*"), *_docker_ws_base(create=False).glob("rewind-ws-*")]
+    for root in roots:
         owner = root / OWNER_FILE
         try:
             if owner.exists():
@@ -361,8 +377,286 @@ def sweep_stale_workspaces(max_age_s: float = 3600) -> list[Path]:
     return removed
 
 
-def default_sandbox() -> Sandbox:
-    """The backend selected for this run. Today always LocalSandbox."""
+def _docker_ws_base(create: bool = True) -> Path:
+    """Docker workspace roots live under the home directory: Colima and Docker
+    Desktop share only that with the VM (not /tmp or /var/folders)."""
+    base = Path(os.environ.get("REWIND_DOCKER_WS") or Path.home() / ".cache" / "rewind" / "ws")
+    if create:
+        base.mkdir(parents=True, exist_ok=True)
+    return base
+
+
+# Where each piece of a workspace root is mounted inside the container.
+CONTAINER_PATHS = {
+    "workspace": "/workspace",
+    "task": "/task",
+    "venv": "/venv",
+    "home": "/home/rewind",
+    "tmp": "/tmp",
+}
+CONTAINER_PIP_CACHE = "/pip-cache"
+CONTAINER_PATH = ("/venv/bin", "/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin")
+
+
+class DockerSandbox(Sandbox):
+    """Container backend. Files are still prepared on the host (git archive,
+    overlays, patch capture); every command runs inside one container per
+    workspace, as the host uid, with only the workspace pieces and the pip
+    cache mounted. The agent sees /workspace, /task/prompt.txt, /venv and
+    HOME=/home/rewind: nothing of the host, .rewind/ included.
+
+    Agent `setup` commands are baked into the image (bakes_setup), so they
+    run once per setup list, as root, at build time."""
+
+    bakes_setup = True
+    name = "docker"
+
+    def __init__(self, python: str = "3.12", network: str = "bridge", memory: str | None = "4g",
+                 cpus: float | None = 2.0, pids_limit: int | None = 2048) -> None:
+        self.docker = shutil.which("docker")
+        if not self.docker:
+            raise RuntimeError("sandbox backend is docker but the docker CLI is not on PATH")
+        self.python, self.network = python, network
+        self.memory, self.cpus, self.pids_limit = memory, cpus, pids_limit
+        self._active = False
+        self._container: str | None = None
+        self._maps: list[tuple[str, str]] = []  # (host prefix, container prefix), longest first
+        self._sweep_containers()
+        sweep_stale_workspaces()
+
+    def _sweep_containers(self) -> None:
+        """Remove containers whose rewind process died without cleaning up."""
+        r = self._docker("ps", "-a", "--filter", "label=rewind.owner",
+                         "--format", '{{.ID}} {{.Label "rewind.owner"}}', timeout=30, check=False)
+        for line in r.stdout.splitlines():
+            cid, _, owner = line.partition(" ")
+            if owner.strip().isdigit() and not _alive(int(owner)):
+                self._docker("rm", "-f", cid, timeout=60, check=False)
+
+    # ------------------------------------------------------------ docker CLI
+
+    def _client_env(self, extra: dict[str, str] | None = None) -> dict[str, str]:
+        """Env for the docker CLI itself: enough to find its config/context."""
+        e = {k: v for k, v in os.environ.items()
+             if k in ("PATH", "HOME", "USER", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY")}
+        e.update(extra or {})
+        return e
+
+    def _docker(self, *args: str, timeout: float = 120, check: bool = True) -> subprocess.CompletedProcess:
+        proc = subprocess.run([self.docker, *args], env=self._client_env(), capture_output=True,
+                              text=True, errors="replace", timeout=timeout, stdin=subprocess.DEVNULL)
+        if check and proc.returncode != 0:
+            raise RuntimeError(f"docker {args[0]} failed ({proc.returncode}): {proc.stderr.strip()[-2000:]}")
+        return proc
+
+    def _signal_all(self, sig: str) -> None:
+        """Signal every process the host uid owns in the container (all but the root keepalive)."""
+        if self._container:
+            with contextlib.suppress(Exception):
+                self._docker("exec", "--user", f"{os.getuid()}:{os.getgid()}", self._container,
+                             "/bin/sh", "-c", f"kill -{sig} -1 2>/dev/null; true", timeout=20, check=False)
+
+    # ------------------------------------------------------------ paths
+
+    def to_container(self, value: str) -> str:
+        for host, cont in self._maps:
+            value = value.replace(host, cont)
+        return value
+
+    # ------------------------------------------------------------ run
+
+    def run(
+        self,
+        cmd: str,
+        cwd: Path,
+        env: dict[str, str] | None = None,
+        timeout: float = 600,
+    ) -> RunResult:
+        start = time.monotonic()
+        if not self._container:
+            return RunResult(cmd, 127, "", "rewind: no container: run() needs an open workspace", 0.0, False)
+        env = {k: self.to_container(v) for k, v in (env or {}).items()}
+        # Values travel through the docker client's own environment (`-e NAME`),
+        # never on its command line, so tokens don't show up in `ps`.
+        args = [self.docker, "exec", "-i", "--user", f"{os.getuid()}:{os.getgid()}",
+                "--workdir", self.to_container(str(cwd))]
+        client = self._client_env()
+        by_name = {}
+        for k, v in env.items():
+            if k in client:  # a name the docker CLI needs itself (HOME, PATH, USER): pass the value inline
+                args += ["-e", f"{k}={v}"]
+            else:
+                args += ["-e", k]
+                by_name[k] = v
+        args += [self._container, "/bin/sh", "-c", self.to_container(cmd)]
+        try:
+            proc = subprocess.Popen(args, env={**client, **by_name}, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        except OSError as e:
+            return RunResult(cmd, 127, "", f"rewind: failed to start docker exec: {e}", time.monotonic() - start, False)
+        out, err = _TailBuffer(proc.stdout), _TailBuffer(proc.stderr)
+        timed_out = False
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            # one command at a time per container, so signal everything in it;
+            # SIGINT first so agents still print their result JSON
+            for sig in ("INT", "TERM"):
+                self._signal_all(sig)
+                try:
+                    proc.wait(timeout=KILL_GRACE_S)
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+            self._signal_all("KILL")
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                _killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+        # background jobs the command left behind die with it, as on the local backend
+        self._signal_all("KILL")
+        deadline = time.monotonic() + 5
+        for buf, st in ((out, proc.stdout), (err, proc.stderr)):
+            if buf.join(max(0.0, deadline - time.monotonic())):
+                with contextlib.suppress(OSError):
+                    st.close()  # type: ignore[union-attr]
+        code = None if timed_out else proc.returncode
+        return RunResult(cmd=cmd, exit_code=code, stdout=out.text(), stderr=err.text(),
+                         duration_s=time.monotonic() - start, timed_out=timed_out)
+
+    def reap(self, ws: Workspace) -> list[int]:
+        if not self._container:
+            return []
+        r = self._docker("exec", "--user", f"{os.getuid()}:{os.getgid()}", self._container, "/bin/sh", "-c",
+                         "for p in /proc/[0-9]*; do n=${p#/proc/}; [ $n != 1 ] && [ $n != $$ ] && echo $n; done",
+                         timeout=20, check=False)
+        pids = [int(x) for x in r.stdout.split() if x.isdigit()]
+        # the listing shell's own children (the `[`/echo builtins) are not separate processes
+        if pids:
+            self._signal_all("KILL")
+        return pids
+
+    # ------------------------------------------------------------ workspace
+
+    @contextlib.contextmanager
+    def _workspace(self, image_setup: Sequence[str]) -> Iterator[Workspace]:
+        if self._active:
+            raise RuntimeError("a workspace is already open on this sandbox (one at a time)")
+        from .images import agent_image
+
+        image = agent_image(self.python, list(image_setup))  # build/reuse before creating anything
+        self._active = True
+        root: Path | None = None
+        try:
+            root = Path(tempfile.mkdtemp(prefix="rewind-ws-", dir=_docker_ws_base())).resolve()
+            ws = Workspace(root=root, workspace=root / "workspace", venv=root / "venv", task_dir=root / "task",
+                           home=root / "home", token=secrets.token_hex(16),
+                           agent_workspace=CONTAINER_PATHS["workspace"])
+            (root / OWNER_FILE).write_text(str(os.getpid()))
+            for name in CONTAINER_PATHS:
+                (root / name).mkdir()
+            pip_cache = _pip_cache_dir()
+            self._maps = sorted(
+                [(str(root / name), cpath) for name, cpath in CONTAINER_PATHS.items()]
+                + [(str(pip_cache), CONTAINER_PIP_CACHE)],
+                key=lambda m: -len(m[0]))
+            name = f"rewind-{ws.token[:12]}"
+            # PID 1 is tini (--init, reaps orphans) and the keepalive runs as root
+            # with no capabilities; every command runs as the host uid via exec,
+            # so `kill -1` from a command can reach everything but the keepalive.
+            args = ["run", "-d", "--rm", "--init", "--name", name, "--hostname", "rewind",
+                    "--network", self.network,
+                    "--label", f"rewind.owner={os.getpid()}", "--label", f"rewind.root={root}",
+                    "--cap-drop", "ALL", "--security-opt", "no-new-privileges"]
+            if self.memory:
+                args += ["--memory", str(self.memory)]
+            if self.cpus:
+                args += ["--cpus", str(self.cpus)]
+            if self.pids_limit:
+                args += ["--pids-limit", str(self.pids_limit)]
+            for host, cont in self._maps:
+                args += ["-v", f"{host}:{cont}"]
+            args += ["--entrypoint", "sleep", image, "infinity"]
+            self._docker(*args, timeout=120)
+            self._container = name
+            yield ws
+        finally:
+            if self._container:
+                with contextlib.suppress(Exception):
+                    self._docker("rm", "-f", self._container, timeout=60, check=False)
+            self._container = None
+            self._maps = []
+            if root is not None:
+                _force_rmtree(root)
+            self._active = False
+
+    def workspace(self, image_setup: Sequence[str] = ()) -> contextlib.AbstractContextManager[Workspace]:
+        return self._workspace(image_setup)
+
+    # ------------------------------------------------------------ venv
+
+    def create_venv(self, ws: Workspace, python: str) -> RunResult:
+        python = python.strip()
+        exe = f"python{python}" if re.fullmatch(r"\d+(\.\d+)*", python) else python
+        env = {"PATH": ":".join(CONTAINER_PATH[1:]), "HOME": str(ws.home), "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
+        return self.run(f"{shlex.quote(exe)} -m venv {shlex.quote(str(ws.venv))}", cwd=ws.root / "tmp", env=env, timeout=120)
+
+    # ------------------------------------------------------------ env
+
+    def env(
+        self,
+        ws: Workspace,
+        passthrough: Sequence[str] = (),
+        home: str = "temp",
+        extra: dict[str, str] | None = None,
+    ) -> dict[str, str]:
+        if home not in ("temp", "host"):
+            raise ValueError(f"home must be 'temp' or 'host', got {home!r}")
+        # home = "host" can't apply in a container: the host HOME is never mounted.
+        # Agents that need a login get it from an env var (e.g. CLAUDE_CODE_OAUTH_TOKEN).
+        e: dict[str, str] = {
+            "PATH": ":".join(CONTAINER_PATH),
+            "VIRTUAL_ENV": str(ws.venv),
+            "HOME": str(ws.home),
+            "USER": "rewind",
+            "LOGNAME": "rewind",
+            "PIP_CACHE_DIR": str(_pip_cache_dir()),
+            "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "LANG": "C.UTF-8",
+            "LC_ALL": "C.UTF-8",
+            "REWIND_WORKSPACE": str(ws.workspace),
+            "REWIND_PROMPT_FILE": str(ws.prompt_file),
+            "TMPDIR": str(ws.root / "tmp"),
+            "REWIND_WS_TOKEN": ws.token,
+            # Colima/virtiofs shows mount points as root-owned, which trips git's
+            # dubious-ownership check; the container holds nothing but the workspace
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "safe.directory",
+            "GIT_CONFIG_VALUE_0": "*",
+        }
+        for name in passthrough:
+            if name in os.environ:
+                e[name] = os.environ[name]
+        if extra:
+            e.update(extra)
+        return e  # host paths; run() maps them to container paths
+
+
+def default_sandbox(config=None) -> Sandbox:  # noqa: ANN001 - models.Config (no import cycle)
+    """The backend selected by rewind.toml [sandbox] backend: "local" (default) or "docker"."""
+    if config is None:
+        from .models import load_config
+
+        config = load_config()
+    sc = getattr(config, "sandbox", None)
+    if sc is not None and sc.backend == "docker":
+        return DockerSandbox(python=config.repo.python, network=sc.network, memory=sc.memory,
+                             cpus=sc.cpus, pids_limit=sc.pids_limit)
+    if sc is not None and sc.backend not in ("local", ""):
+        raise ValueError(f"unknown sandbox backend {sc.backend!r}: use local or docker")
     return LocalSandbox()
 
 
@@ -570,8 +864,8 @@ class LocalSandbox(Sandbox):
                 _force_rmtree(root)
             self._active = False
 
-    def workspace(self) -> contextlib.AbstractContextManager[Workspace]:
-        return self._workspace()
+    def workspace(self, image_setup: Sequence[str] = ()) -> contextlib.AbstractContextManager[Workspace]:
+        return self._workspace()  # local backend: agents run their own setup
 
     # ------------------------------------------------------------ venv
 

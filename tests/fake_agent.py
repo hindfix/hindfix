@@ -28,7 +28,13 @@ def main() -> int:
     print(f"GIT_COMMITS={sh('git', 'rev-list', '--all', '--count')}")
     print(f"GIT_REMOTES={sh('git', 'remote') or 'none'}")
     print(f"GIT_TAGS={sh('git', 'tag') or 'none'}")
-    print(f"HOME_IS_TEMP={os.environ['HOME'] != pwd.getpwuid(os.getuid()).pw_dir}")
+    try:
+        real_home = pwd.getpwuid(os.getuid()).pw_dir
+    except KeyError:  # in a container the host uid has no passwd entry
+        real_home = None
+    print(f"HOME_IS_TEMP={os.environ['HOME'] != real_home}")
+    print(f"HOST_HOME_VISIBLE={os.path.isdir(os.path.expanduser('~' + os.environ.get('REWIND_HOST_USER', 'nobody-at-all')))}")
+    print(f"CWD={os.getcwd()}")
     print(f"SECRET_VISIBLE={'REWIND_TEST_SECRET' in os.environ}")
     if mode == "sleep":
         time.sleep(600)

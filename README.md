@@ -95,22 +95,36 @@ settings turned off, and a $1 budget cap per task. See the comments in
 
 ## Isolation and scoring integrity
 
-There is no Docker backend yet. The local sandbox gives every workspace its own
-temp directory, venv, HOME and TMPDIR, passes only named environment variables,
-kills the whole process group on timeout, and kills any leftover process from a
-workspace before it is deleted.
+Two backends, picked with `[sandbox] backend` in `rewind.toml` or `--sandbox`
+on `validate`, `run` and `all`. Each result records the backend it ran under,
+and the report's caveat says which applied.
 
-A model patch can't change how tests run: test files and test-harness files
-(`conftest.py`, `pytest.ini`, `tox.ini`, `sitecustomize.py`, `*.pth`) are dropped
-from it, the fix commit's tests are restored after install, and scoring is refused
-if the workspace changes before the tests start. Edits to packaging config are
-kept but flagged in the report.
+**`docker`** (needs a running Docker; on a Mac without Docker Desktop:
+`brew install colima docker && colima start`). One container per workspace,
+as your uid with no capabilities, and limits on memory, CPUs and processes.
+The agent sees `/workspace`, `/task/prompt.txt`, `/venv` and a throwaway
+`HOME`: nothing of the host, so not rewind's task files or the real fix.
+Agent `setup` and `docker_setup` commands are baked into a cached image once
+per setup list. On timeout every process in the container gets SIGINT, then
+SIGTERM, then SIGKILL, and the container is removed with the workspace.
+Workspaces live under `~/.cache/rewind/ws` because Colima only shares your
+home directory with its VM. A CLI that keeps its login in the macOS keychain
+can't reach it from a container: Claude Code needs `claude setup-token` and
+`CLAUDE_CODE_OAUTH_TOKEN` exported in your shell.
 
-What it does not do: confine the filesystem or network. Agents run as you, so
-an agent that goes looking can find rewind's working directory (with the task
-files and the real fix), and its source changes run inside the test process.
-That is fine for agents you trust to try honestly; treat other scores as
-unverified until the Docker backend lands.
+**`local`** (default, no Docker). Every workspace gets its own temp
+directory, venv, HOME and TMPDIR, only named environment variables, a
+process-group kill on timeout, and a sweep of leftover processes before it is
+deleted. It does not confine the filesystem or network: agents run as you, so
+an agent that goes looking can find rewind's working directory, with the task
+files and the real fix. Fine for agents you trust to try honestly.
+
+On both, a model patch can't change how tests run: test files and test-harness
+files (`conftest.py`, `pytest.ini`, `tox.ini`, `sitecustomize.py`, `*.pth`) are
+dropped from it, the fix commit's tests are restored after install, and scoring
+is refused if the workspace changes before the tests start. Edits to packaging
+config are kept but flagged in the report. The agent's own source changes do
+run inside the test process; that is what is being tested.
 
 ## Caveats
 

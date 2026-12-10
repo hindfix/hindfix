@@ -268,8 +268,15 @@ def test_html_well_formed(state: Path):
 def test_caveats(state: Path):
     for p in report.write_report():
         text = p.read_text()
-        for needle in ("commit messages", "training data", "--since", "restores", "conftest.py", "no-Docker", "subscription"):
+        for needle in ("commit messages", "training data", "--since", "restores", "conftest.py", "local backend", "--sandbox docker", "subscription"):
             assert needle in text, (p.name, needle)
+
+
+def test_sandbox_caveat_follows_backend():
+    assert "local backend" in report._with_sandbox_caveat([], {"local"})[-1][1]
+    docker = report._with_sandbox_caveat([], {"docker"})[-1][1]
+    assert "container" in docker and "local backend" not in docker
+    assert report._with_sandbox_caveat([], {"local", "docker"})[-1][1].startswith("Mixed")
 
 
 def test_empty_state(tmp_path: Path, monkeypatch):

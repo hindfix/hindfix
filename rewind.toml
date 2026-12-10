@@ -12,16 +12,30 @@ test = "python -m pytest -q -p no:cacheprovider --junitxml={junit} {files}"
 install_timeout_s = 600
 test_timeout_s = 600
 
+# Where commands run. "local" (default): temp dirs on this machine, same user.
+# "docker": one container per workspace (needs a running Docker, e.g. `colima
+# start`); the agent sees only /workspace, /task, /venv and a temp HOME.
+[sandbox]
+backend = "local"
+# docker only:
+network = "bridge"   # "none" cuts the network; API-calling agents need it
+memory = "4g"
+cpus = 2
+pids_limit = 2048
+
 # Built-in agents `noop` and `oracle` need no config.
 #
 # Bring your own agent: any [agents.<name>] table is a shell command run with
 # cwd = the workspace (a history-free git repo at the base commit, deps installed).
 #   cmd        the agent command; read the task from $REWIND_PROMPT_FILE
-#   setup      commands run before cmd (count against timeout_s)
+#   setup      commands run before cmd (count against timeout_s); on the docker
+#              backend they are baked into the agent's image instead
+#   docker_setup  docker backend only: commands baked (as root) into the image
+#              before `setup`, e.g. installing the agent CLI
 #   env        "NAME" passes NAME through from your shell if set; "NAME=value" sets it.
 #              Nothing else from your environment reaches the agent.
 #   home       "temp" (default): throwaway HOME. "host": your real HOME (needed
-#              for CLIs that keep their login there).
+#              for CLIs that keep their login there). Local backend only.
 #   timeout_s  wall clock for setup + cmd; on timeout the process group gets
 #              SIGINT, then SIGTERM, then SIGKILL.
 # If the agent prints JSON with total_cost_usd / num_turns / usage, rewind records them.
@@ -31,7 +45,10 @@ test_timeout_s = 600
 # cmd = 'my-agent --task "$(cat "$REWIND_PROMPT_FILE")" --yes'
 # env = ["MY_AGENT_API_KEY"]
 
-# Claude Code, headless, using the subscription login on this machine (home = "host").
+# Claude Code, headless. Local backend: uses the subscription login on this
+# machine (home = "host"). Docker backend: the login can't be reached in the
+# container; run `claude setup-token` once and export CLAUDE_CODE_OAUTH_TOKEN
+# (passed through below). The CLI comes from Anthropic's signed apt repo.
 # Flags checked against claude 2.1.341 --help and code.claude.com docs:
 #   --safe-mode                 no CLAUDE.md, skills, plugins, hooks, MCP; auth still works
 #   --setting-sources local     ignore your user ~/.claude/settings.json (permissions, effort)
@@ -40,6 +57,13 @@ test_timeout_s = 600
 #   --max-budget-usd 1          client-side cost cap per task (notional under a subscription)
 [agents.claude]
 setup = []
+docker_setup = [
+  "install -d -m 0755 /etc/apt/keyrings",
+  "curl -fsSL https://downloads.claude.ai/keys/claude-code.asc -o /etc/apt/keyrings/claude-code.asc",
+  'echo "deb [signed-by=/etc/apt/keyrings/claude-code.asc] https://downloads.claude.ai/claude-code/apt/stable stable main" > /etc/apt/sources.list.d/claude-code.list',
+  "apt-get update && apt-get install -y --no-install-recommends claude-code && rm -rf /var/lib/apt/lists/*",
+  "claude --version",
+]
 cmd = '''claude -p "$(cat "$REWIND_PROMPT_FILE")" \
   --model claude-sonnet-5-5 --effort medium \
   --safe-mode --strict-mcp-config --setting-sources local \

@@ -7,6 +7,19 @@ import typer
 
 app = typer.Typer(add_completion=False, no_args_is_help=True, help=__doc__)
 
+SANDBOX_HELP = "Override [sandbox] backend: local or docker."
+
+
+def _config(sandbox: Optional[str]):
+    from . import models
+
+    cfg = models.load_config()
+    if sandbox:
+        if sandbox not in ("local", "docker"):
+            raise typer.BadParameter("use local or docker", param_hint="--sandbox")
+        cfg.sandbox.backend = sandbox
+    return cfg
+
 
 @app.command()
 def mine(
@@ -25,11 +38,12 @@ def mine(
 @app.command()
 def validate(
     limit: Optional[int] = typer.Option(None, help="Stop after this many valid tasks."),
+    sandbox: Optional[str] = typer.Option(None, "--sandbox", help=SANDBOX_HELP),
 ) -> None:
     """Keep only tasks whose tests prove the bug existed."""
     from . import validate as validate_mod
 
-    tasks = validate_mod.validate_tasks(limit=limit)
+    tasks = validate_mod.validate_tasks(limit=limit, config=_config(sandbox))
     valid = sum(t.status == "valid" for t in tasks)
     typer.echo(f"validated {len(tasks)} tasks: {valid} valid, {len(tasks) - valid} rejected")
 
@@ -40,11 +54,14 @@ def run(
     limit: int = typer.Option(10, help="Number of valid tasks to run."),
     task: Optional[List[str]] = typer.Option(None, "--task", help="Only these task ids (repeatable); overrides --limit."),
     hints: bool = typer.Option(False, "--hints", help="Also list the hidden tests and the code names they use (scored as <agent>+hints)."),
+    sandbox: Optional[str] = typer.Option(None, "--sandbox", help=SANDBOX_HELP),
 ) -> None:
     """Run agents on valid tasks and score them."""
     from . import evaluate
 
-    run_dir = evaluate.run_agents(agent, limit=limit, task_ids=task or None, hints=hints)
+    cfg = _config(sandbox)
+    typer.echo(f"sandbox: {cfg.sandbox.backend}")
+    run_dir = evaluate.run_agents(agent, limit=limit, config=cfg, task_ids=task or None, hints=hints)
     typer.echo(f"results in {run_dir}/results.jsonl")
 
 
@@ -66,11 +83,12 @@ def all_(
     max_commits: int = typer.Option(500),
     since: Optional[str] = typer.Option(None),
     keyword_filter: bool = typer.Option(True, "--keyword-filter/--no-keyword-filter"),
+    sandbox: Optional[str] = typer.Option(None, "--sandbox", help=SANDBOX_HELP),
 ) -> None:
     """mine, validate, run and report in order."""
     mine(repo, max_commits=max_commits, since=since, keyword_filter=keyword_filter)
-    validate(limit=limit)
-    run(agent=agent, limit=limit, task=None, hints=False)
+    validate(limit=limit, sandbox=sandbox)
+    run(agent=agent, limit=limit, task=None, hints=False, sandbox=sandbox)
     report()
 
 

@@ -1,0 +1,132 @@
+"""The Docker backend: same Sandbox contract, plus real isolation from the host.
+
+Skipped when Docker isn't running (`colima start`)."""
+import base64
+import getpass
+import os
+import time
+from pathlib import Path
+
+import pytest
+
+from rewind import models
+from rewind.images import docker_available
+from rewind.models import AgentConfig, Config, RepoConfig, SandboxConfig
+from rewind.sandbox import DockerSandbox, default_sandbox
+
+pytestmark = pytest.mark.skipif(not docker_available(), reason="docker not running")
+
+FAKE = Path(__file__).with_name("fake_agent.py")
+
+
+@pytest.fixture
+def sb() -> DockerSandbox:
+    return DockerSandbox(python="3.12")
+
+
+def test_selected_by_config():
+    cfg = Config(sandbox=SandboxConfig(backend="docker"))
+    assert isinstance(default_sandbox(cfg), DockerSandbox)
+    with pytest.raises(ValueError):
+        default_sandbox(Config(sandbox=SandboxConfig(backend="vm")))
+
+
+def test_run_paths_env_and_isolation(sb, monkeypatch):
+    monkeypatch.setenv("REWIND_TEST_SECRET", "s3cret")
+    with sb.workspace() as ws:
+        root = ws.root
+        assert ws.agent_path == "/workspace"
+        (ws.workspace / "hello.txt").write_text("hi\n")
+        env = sb.env(ws, passthrough=["REWIND_TEST_SECRET"], extra={"FIXED": "1"})
+        r = sb.run("pwd; cat hello.txt; echo $REWIND_PROMPT_FILE $HOME $FIXED $REWIND_TEST_SECRET; "
+                   "echo made > out.txt; env | cut -d= -f1 | sort | tr '\\n' ' '", ws.workspace, env, timeout=60)
+        assert r.exit_code == 0, r.stderr
+        lines = r.stdout.splitlines()
+        assert lines[0] == "/workspace" and lines[1] == "hi"
+        assert lines[2] == "/task/prompt.txt /home/rewind 1 s3cret"
+        names = set(lines[3].split())
+        assert "SHELL" not in names and "SSH_AUTH_SOCK" not in names
+        assert (ws.workspace / "out.txt").read_text() == "made\n"  # written as host uid, visible on host
+        # the host is invisible: no home dir, no rewind state, no source checkout
+        r = sb.run(f"ls {Path.home()} || echo NO_HOME; ls {Path.cwd()} || echo NO_CWD; ls /Users 2>&1 || true",
+                   ws.workspace, env, timeout=30)
+        assert "NO_HOME" in r.stdout and "NO_CWD" in r.stdout
+        assert r.exit_code == 0
+        # exit codes come through
+        assert sb.run("exit 7", ws.workspace, env, timeout=30).exit_code == 7
+        # the secret never appears on a command line
+        assert "s3cret" not in r.cmd
+    assert not root.exists()
+
+
+def test_timeout_kills_everything(sb):
+    with sb.workspace() as ws:
+        env = sb.env(ws)
+        t0 = time.monotonic()
+        r = sb.run("sleep 300 & sleep 300 & sleep 300", ws.workspace, env, timeout=2)
+        assert r.timed_out and r.exit_code is None
+        assert time.monotonic() - t0 < 30
+        left = sb.run(f"ps -u {os.getuid()} -o stat=,comm= | grep sleep || echo NONE", ws.workspace, env, timeout=30)
+        # nothing of the command survives, not even as a zombie (only root's keepalive remains)
+        assert left.stdout.strip() == "NONE", left.stdout
+
+
+def test_venv_and_pip(sb):
+    with sb.workspace() as ws:
+        r = sb.create_venv(ws, "3.12")
+        assert r.exit_code == 0, r.stderr
+        env = sb.env(ws)
+        r = sb.run("python -c 'import sys; print(sys.prefix)'; which python", ws.workspace, env, timeout=60)
+        assert r.stdout.split() == ["/venv", "/venv/bin/python"], r.stdout + r.stderr
+        assert (ws.venv / "pyvenv.cfg").exists()  # lives on the host mount (bin/python links into the image)
+
+
+# ---------------------------------------------------------------- end to end
+
+def _fake_setup() -> list[str]:
+    b64 = base64.b64encode(FAKE.read_bytes()).decode()
+    return [f"mkdir -p /opt/rewind && echo {b64} | base64 -d > /opt/rewind/fake_agent.py && chmod -R a+rX /opt/rewind"]
+
+
+def _docker_config(**agents: AgentConfig) -> Config:
+    return Config(repo=RepoConfig(), agents=dict(agents), sandbox=SandboxConfig(backend="docker"))
+
+
+@pytest.fixture
+def validated_docker(toy, workdir):
+    from rewind.mine import mine_repo
+    from rewind.validate import validate_tasks
+
+    path, shas = toy
+    mine_repo(str(path))
+    validate_tasks(config=_docker_config())
+    valid = models.load_tasks(models.STATUS_VALID)
+    assert [t.fix_commit for t in valid] == [shas["real_fix"]]
+    return valid[0]
+
+
+def test_e2e_oracle_noop_fake_on_docker(validated_docker, monkeypatch):
+    from rewind.evaluate import run_agents
+
+    monkeypatch.setenv("REWIND_TEST_SECRET", "x")
+    monkeypatch.setenv("REWIND_HOST_USER", getpass.getuser())
+    fake = AgentConfig(name="fake-fix", cmd="python /opt/rewind/fake_agent.py fix", setup=_fake_setup(),
+                       env=["REWIND_HOST_USER"], timeout_s=120)
+    run_dir = run_agents(["oracle", "noop", "fake-fix"], config=_docker_config(**{"fake-fix": fake}))
+    res = {r.agent: r for r in models.load_results(run_dir)}
+
+    assert res["oracle"].resolved, res["oracle"].error
+    assert not res["noop"].resolved and res["noop"].f2p_passed == 0
+    r = res["fake-fix"]
+    log = (run_dir / r.log_path).read_text()
+    assert r.resolved, r.error + log[-2000:]
+    assert "CWD=/workspace" in log and "PROMPT_OK" in log
+    assert "GIT_COMMITS=1" in log and "SECRET_VISIBLE=False" in log
+    assert "HOST_HOME_VISIBLE=False" in log
+    assert "tests/test_core.py" not in r.model_patch
+    assert "/workspace" in (run_dir / r.log_path).read_text()
+    # nothing of ours left running
+    import subprocess
+    ps = subprocess.run(["docker", "ps", "-a", "--filter", f"label=rewind.owner={os.getpid()}", "-q"],
+                        capture_output=True, text=True).stdout.strip()
+    assert ps == ""

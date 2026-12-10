@@ -111,17 +111,19 @@ def run_agent_phase(
     sb: Sandbox, repo: Path, task: Task, agent: Agent, cfg: RepoConfig, log: TextLog, hints: bool = False
 ) -> tuple[AgentOutcome, Captured]:
     """Prepare the history-free workspace, run the agent, capture its patch."""
-    with sb.workspace() as ws:
+    acfg = getattr(agent, "cfg", None)  # shell agents; built-ins have no setup
+    image_setup = (*acfg.docker_setup, *acfg.setup) if acfg else ()
+    with sb.workspace(image_setup=image_setup) as ws:
         export_tree(repo, task.base_commit, ws.workspace)
         init_single_commit(ws.workspace)
         base_sha = _head(ws)  # recorded before the agent can touch .git
         install(sb, ws, cfg, log.child("setup"))  # raises SideFailed
         if hints:
-            ws.prompt_file.write_text(render_hints_prompt(task, ws.workspace, build_hints(task, repo, cfg.profile)))
+            ws.prompt_file.write_text(render_hints_prompt(task, ws.agent_path, build_hints(task, repo, cfg.profile)))
         else:
             ws.prompt_file.write_text(render_prompt(task, ws))
         outcome = agent.act(sb, ws, task)
-        reaped = reap_workspace(ws)  # nothing may keep running past the agent phase
+        reaped = sb.reap(ws)  # nothing may keep running past the agent phase
         cap = capture_patch(ws, base_sha, cfg.profile, task.test_files)
         if reaped:
             cap.flags.append(f"reaped:{len(reaped)}")
@@ -167,7 +169,8 @@ def run_one(
     sb: Sandbox, repo: Path, task: Task, agent: Agent, cfg: RepoConfig, run_id: str, run_dir: Path, hints: bool = False
 ) -> Result:
     # with hints the result is scored as a separate entrant, e.g. claude+hints
-    result = Result(run_id=run_id, task_id=task.task_id, agent=agent.name + ("+hints" if hints else ""))
+    result = Result(run_id=run_id, task_id=task.task_id, agent=agent.name + ("+hints" if hints else ""),
+                    sandbox=sb.name)
     result.f2p_total, result.p2p_total = len(task.fail_to_pass), len(task.pass_to_pass)
     name = run_artifact_name(task.task_id, result.agent)
     agent_log, eval_log = TextLog(), TextLog()
@@ -221,7 +224,7 @@ def run_agents(
     appended to results.jsonl as they finish, so a stopped run keeps its progress."""
     config = config or models.load_config()
     agents = [get_agent(n, config) for n in agent_names]  # fail fast on unknown names
-    sb = sb or default_sandbox()
+    sb = sb or default_sandbox(config)
     repo = Path(models.RepoMeta.load().path)
     valid = models.load_tasks(models.STATUS_VALID)
     if task_ids:

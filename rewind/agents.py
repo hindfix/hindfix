@@ -24,7 +24,7 @@ commit. Stop when the fix is complete."""
 
 
 def render_prompt(task: Task, ws: Workspace) -> str:
-    return PROMPT_TEMPLATE.format(workspace=ws.workspace, statement=clean_statement(task.statement))
+    return PROMPT_TEMPLATE.format(workspace=ws.agent_path, statement=clean_statement(task.statement))
 
 
 @dataclass
@@ -102,7 +102,8 @@ class ShellAgent(Agent):
         out = AgentOutcome()
         budget = float(self.cfg.timeout_s)
         logs: list[str] = []
-        for i, cmd in enumerate(self.cfg.setup):
+        # setup already ran at image build time on backends that bake it
+        for i, cmd in enumerate(() if sb.bakes_setup else self.cfg.setup):
             r = sb.run(cmd, ws.workspace, env, timeout=max(budget, 1))
             budget -= r.duration_s
             out.steps.append(r)

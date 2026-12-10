@@ -217,7 +217,7 @@ def validate_tasks(limit: int | None = None, config: Config | None = None, sb: S
     cfg = config or models.load_config()
     meta = models.RepoMeta.load()
     repo = Path(meta.path)
-    sb = sb or default_sandbox()
+    sb = sb or default_sandbox(cfg)
     already_valid = len(models.load_tasks(STATUS_VALID))
     done: list[Task] = []
     for task in models.load_tasks(models.STATUS_CANDIDATE):
