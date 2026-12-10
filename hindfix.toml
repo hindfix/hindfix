@@ -1,4 +1,4 @@
-# rewind configuration. Read from the current directory.
+# hindfix configuration. Read from the current directory.
 
 [repo]
 # Language profile: test-file rules, env setup and default commands.
@@ -29,7 +29,7 @@ pids_limit = 2048
 #
 # Bring your own agent: any [agents.<name>] table is a shell command run with
 # cwd = the workspace (a history-free git repo at the base commit, deps installed).
-#   cmd        the agent command; read the task from $REWIND_PROMPT_FILE
+#   cmd        the agent command; read the task from $HINDFIX_PROMPT_FILE
 #   setup      commands run before cmd (count against timeout_s); on the docker
 #              backend they are baked into the agent's image instead
 #   docker_setup  docker backend only: commands baked (as root) into the image
@@ -40,11 +40,11 @@ pids_limit = 2048
 #              for CLIs that keep their login there). Local backend only.
 #   timeout_s  wall clock for setup + cmd; on timeout the process group gets
 #              SIGINT, then SIGTERM, then SIGKILL.
-# If the agent prints JSON with total_cost_usd / num_turns / usage, rewind records them.
+# If the agent prints JSON with total_cost_usd / num_turns / usage, hindfix records them.
 #
 # Example for another CLI agent:
 # [agents.mine]
-# cmd = 'my-agent --task "$(cat "$REWIND_PROMPT_FILE")" --yes'
+# cmd = 'my-agent --task "$(cat "$HINDFIX_PROMPT_FILE")" --yes'
 # env = ["MY_AGENT_API_KEY"]
 
 # Claude Code, headless. Local backend: uses the subscription login on this
@@ -66,7 +66,7 @@ docker_setup = [
   "apt-get update && apt-get install -y --no-install-recommends claude-code && rm -rf /var/lib/apt/lists/*",
   "claude --version",
 ]
-cmd = '''claude -p "$(cat "$REWIND_PROMPT_FILE")" \
+cmd = '''claude -p "$(cat "$HINDFIX_PROMPT_FILE")" \
   --model claude-sonnet-5-5 --effort medium \
   --safe-mode --strict-mcp-config --setting-sources local \
   --tools "Read,Edit,Write,Bash,Glob,Grep" --allowedTools "Read,Edit,Write,Bash,Glob,Grep" \

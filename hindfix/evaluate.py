@@ -102,7 +102,7 @@ def capture_patch(ws, base_sha: str, profile: LanguageProfile, task_files: list[
 def changed_protected_files(ws, profile: LanguageProfile, restored: list[str]) -> list[str]:
     """Test files and test-harness files that differ from the last snapshot
     commit (modified, deleted, new, or new-but-gitignored), other than the
-    fix-commit test files rewind restored itself, and dependency dirs
+    fix-commit test files hindfix restored itself, and dependency dirs
     (node_modules) that the install step fills."""
     r = host_git(ws.workspace, "status", "--porcelain", "-z", "--no-renames",
                  "--untracked-files=all", "--ignored")
@@ -264,7 +264,7 @@ def run_agents(
     else:
         tasks = valid[:limit]
     if not tasks:
-        raise RuntimeError("no valid tasks: run `rewind validate` first")
+        raise RuntimeError("no valid tasks: run `hindfix validate` first")
     run_id = new_run_id()
     run_dir = models.runs_dir() / run_id
     run_dir.mkdir(parents=True, exist_ok=True)

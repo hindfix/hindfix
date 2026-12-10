@@ -9,10 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from rewind import models
-from rewind.images import docker_available
-from rewind.models import AgentConfig, Config, RepoConfig, SandboxConfig
-from rewind.sandbox import DockerSandbox, default_sandbox
+from hindfix import models
+from hindfix.images import docker_available
+from hindfix.models import AgentConfig, Config, RepoConfig, SandboxConfig
+from hindfix.sandbox import DockerSandbox, default_sandbox
 
 pytestmark = pytest.mark.skipif(not docker_available(), reason="docker not running")
 
@@ -32,22 +32,22 @@ def test_selected_by_config():
 
 
 def test_run_paths_env_and_isolation(sb, monkeypatch):
-    monkeypatch.setenv("REWIND_TEST_SECRET", "s3cret")
+    monkeypatch.setenv("HINDFIX_TEST_SECRET", "s3cret")
     with sb.workspace() as ws:
         root = ws.root
         assert ws.agent_path == "/workspace"
         (ws.workspace / "hello.txt").write_text("hi\n")
-        env = sb.env(ws, passthrough=["REWIND_TEST_SECRET"], extra={"FIXED": "1"})
-        r = sb.run("pwd; cat hello.txt; echo $REWIND_PROMPT_FILE $HOME $FIXED $REWIND_TEST_SECRET; "
+        env = sb.env(ws, passthrough=["HINDFIX_TEST_SECRET"], extra={"FIXED": "1"})
+        r = sb.run("pwd; cat hello.txt; echo $HINDFIX_PROMPT_FILE $HOME $FIXED $HINDFIX_TEST_SECRET; "
                    "echo made > out.txt; env | cut -d= -f1 | sort | tr '\\n' ' '", ws.workspace, env, timeout=60)
         assert r.exit_code == 0, r.stderr
         lines = r.stdout.splitlines()
         assert lines[0] == "/workspace" and lines[1] == "hi"
-        assert lines[2] == "/task/prompt.txt /home/rewind 1 s3cret"
+        assert lines[2] == "/task/prompt.txt /home/hindfix 1 s3cret"
         names = set(lines[3].split())
         assert "SHELL" not in names and "SSH_AUTH_SOCK" not in names
         assert (ws.workspace / "out.txt").read_text() == "made\n"  # written as host uid, visible on host
-        # the host is invisible: no home dir, no rewind state, no source checkout
+        # the host is invisible: no home dir, no hindfix state, no source checkout
         r = sb.run(f"ls {Path.home()} || echo NO_HOME; ls {Path.cwd()} || echo NO_CWD; ls /Users 2>&1 || true",
                    ws.workspace, env, timeout=30)
         assert "NO_HOME" in r.stdout and "NO_CWD" in r.stdout
@@ -85,7 +85,7 @@ def test_venv_and_pip(sb):
 
 def _fake_setup() -> list[str]:
     b64 = base64.b64encode(FAKE.read_bytes()).decode()
-    return [f"mkdir -p /opt/rewind && echo {b64} | base64 -d > /opt/rewind/fake_agent.py && chmod -R a+rX /opt/rewind"]
+    return [f"mkdir -p /opt/hindfix && echo {b64} | base64 -d > /opt/hindfix/fake_agent.py && chmod -R a+rX /opt/hindfix"]
 
 
 def _docker_config(**agents: AgentConfig) -> Config:
@@ -94,8 +94,8 @@ def _docker_config(**agents: AgentConfig) -> Config:
 
 @pytest.fixture
 def validated_docker(toy, workdir):
-    from rewind.mine import mine_repo
-    from rewind.validate import validate_tasks
+    from hindfix.mine import mine_repo
+    from hindfix.validate import validate_tasks
 
     path, shas = toy
     mine_repo(str(path))
@@ -106,12 +106,12 @@ def validated_docker(toy, workdir):
 
 
 def test_e2e_oracle_noop_fake_on_docker(validated_docker, monkeypatch):
-    from rewind.evaluate import run_agents
+    from hindfix.evaluate import run_agents
 
-    monkeypatch.setenv("REWIND_TEST_SECRET", "x")
-    monkeypatch.setenv("REWIND_HOST_USER", getpass.getuser())
-    fake = AgentConfig(name="fake-fix", cmd="python /opt/rewind/fake_agent.py fix", setup=_fake_setup(),
-                       env=["REWIND_HOST_USER"], timeout_s=120)
+    monkeypatch.setenv("HINDFIX_TEST_SECRET", "x")
+    monkeypatch.setenv("HINDFIX_HOST_USER", getpass.getuser())
+    fake = AgentConfig(name="fake-fix", cmd="python /opt/hindfix/fake_agent.py fix", setup=_fake_setup(),
+                       env=["HINDFIX_HOST_USER"], timeout_s=120)
     run_dir = run_agents(["oracle", "noop", "fake-fix"], config=_docker_config(**{"fake-fix": fake}))
     res = {r.agent: r for r in models.load_results(run_dir)}
 
@@ -127,7 +127,7 @@ def test_e2e_oracle_noop_fake_on_docker(validated_docker, monkeypatch):
     assert "/workspace" in (run_dir / r.log_path).read_text()
     # nothing of ours left running
     import subprocess
-    ps = subprocess.run(["docker", "ps", "-a", "--filter", f"label=rewind.owner={os.getpid()}", "-q"],
+    ps = subprocess.run(["docker", "ps", "-a", "--filter", f"label=hindfix.owner={os.getpid()}", "-q"],
                         capture_output=True, text=True).stdout.strip()
     assert ps == ""
 
@@ -135,7 +135,7 @@ def test_e2e_oracle_noop_fake_on_docker(validated_docker, monkeypatch):
 def test_agent_cannot_write_shared_pip_cache(sb):
     """Untrusted workspaces get a private copy of the pip cache; only validation
     (trusted) workspaces write the shared one."""
-    from rewind.sandbox import _pip_cache_dir
+    from hindfix.sandbox import _pip_cache_dir
 
     shared = _pip_cache_dir()
     marker = shared / "agent-was-here"
@@ -152,13 +152,13 @@ def test_agent_cannot_write_shared_pip_cache(sb):
 
 def test_agent_git_config_stays_in_container(sb, tmp_path):
     """Commands an agent plants in workspace/.git run, at most, inside its own
-    container: rewind's host-side capture never reads that config."""
+    container: hindfix's host-side capture never reads that config."""
     import sys
     sys.path.insert(0, str(Path(__file__).parent))
     from make_toy_repo import make_toy_repo
-    from rewind.evaluate import _head, capture_patch
-    from rewind.models import PYTHON
-    from rewind.sandbox import export_tree, init_single_commit
+    from hindfix.evaluate import _head, capture_patch
+    from hindfix.models import PYTHON
+    from hindfix.sandbox import export_tree, init_single_commit
 
     repo = tmp_path / "toy"
     make_toy_repo(repo)
@@ -178,7 +178,7 @@ def test_agent_git_config_stays_in_container(sb, tmp_path):
 def test_container_filesystem_is_read_only_outside_mounts(sb):
     with sb.workspace() as ws:
         env = sb.env(ws)
-        r = sb.run("for d in /workspace /task /venv /home/rewind /tmp /pip-cache; do touch $d/.w || echo BAD $d; done; "
+        r = sb.run("for d in /workspace /task /venv /home/hindfix /tmp /pip-cache; do touch $d/.w || echo BAD $d; done; "
                    "touch /opt/x 2>/dev/null && echo BAD /opt; touch /usr/local/bin/x 2>/dev/null && echo BAD /usr; echo done",
                    ws.workspace, env, timeout=30)
         assert r.stdout.strip() == "done", r.stdout + r.stderr
@@ -189,9 +189,9 @@ def test_captured_patch_is_written_outside_the_container(sb, tmp_path):
     import sys
     sys.path.insert(0, str(Path(__file__).parent))
     from make_toy_repo import make_toy_repo
-    from rewind.evaluate import _head, capture_patch
-    from rewind.models import PYTHON
-    from rewind.sandbox import export_tree, host_dir, init_single_commit
+    from hindfix.evaluate import _head, capture_patch
+    from hindfix.models import PYTHON
+    from hindfix.sandbox import export_tree, host_dir, init_single_commit
 
     repo = tmp_path / "toy"
     make_toy_repo(repo)
@@ -246,16 +246,16 @@ def test_unsignalable_container_is_paused_then_removed(sb, monkeypatch):
 def test_container_sweep_skips_other_hosts():
     import socket
     import subprocess
-    from rewind.images import base_image
+    from hindfix.images import base_image
 
     dead = subprocess.Popen(["true"]); dead.wait()
     image = base_image("3.12")
-    names = {"here": f"rewind-sweeptest-here-{os.getpid()}", "other": f"rewind-sweeptest-other-{os.getpid()}"}
+    names = {"here": f"hindfix-sweeptest-here-{os.getpid()}", "other": f"hindfix-sweeptest-other-{os.getpid()}"}
     hosts = {"here": socket.gethostname(), "other": "some-other-machine.example"}
     try:
         for k, name in names.items():
             subprocess.run(["docker", "run", "-d", "--rm", "--name", name,
-                            "--label", f"rewind.owner={dead.pid}", "--label", f"rewind.host={hosts[k]}",
+                            "--label", f"hindfix.owner={dead.pid}", "--label", f"hindfix.host={hosts[k]}",
                             "--entrypoint", "sleep", image, "300"], check=True, capture_output=True)
         DockerSandbox()  # sweeps on construction
         assert _docker_out("ps", "-a", "-q", "--filter", f"name=^{names['here']}$") == ""

@@ -1,4 +1,4 @@
-"""Tests for rewind.sandbox (LocalSandbox + host-side git tree helpers)."""
+"""Tests for hindfix.sandbox (LocalSandbox + host-side git tree helpers)."""
 from __future__ import annotations
 
 import os
@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from rewind.sandbox import (
+from hindfix.sandbox import (
     LocalSandbox,
     RunResult,
     default_sandbox,
@@ -27,7 +27,7 @@ def sb() -> LocalSandbox:
 
 @pytest.fixture(autouse=True)
 def _pip_cache(tmp_path, monkeypatch):
-    monkeypatch.setenv("REWIND_PIP_CACHE", str(tmp_path / "pipcache"))
+    monkeypatch.setenv("HINDFIX_PIP_CACHE", str(tmp_path / "pipcache"))
 
 
 # ---------------------------------------------------------------- run
@@ -48,8 +48,8 @@ def test_run_captures_output_and_exit_code(sb, tmp_path):
 
 
 def test_run_respects_cwd_and_exact_env(sb, tmp_path, monkeypatch):
-    monkeypatch.setenv("REWIND_TEST_SENTINEL", "leak")
-    r = sb.run('pwd -P; echo "[$REWIND_TEST_SENTINEL]"', cwd=tmp_path, env={"PATH": "/bin"})
+    monkeypatch.setenv("HINDFIX_TEST_SENTINEL", "leak")
+    r = sb.run('pwd -P; echo "[$HINDFIX_TEST_SENTINEL]"', cwd=tmp_path, env={"PATH": "/bin"})
     lines = r.stdout.splitlines()
     assert Path(lines[0]) == tmp_path.resolve()
     assert lines[1] == "[]"
@@ -109,7 +109,7 @@ def test_background_leftovers_killed_after_normal_exit(sb, tmp_path):
 
 
 def test_output_is_capped(sb, tmp_path, monkeypatch):
-    import rewind.sandbox as sbmod
+    import hindfix.sandbox as sbmod
 
     monkeypatch.setattr(sbmod, "OUTPUT_CAP", 1000)
     r = sb.run("i=0; while [ $i -lt 2000 ]; do echo 0123456789; i=$((i+1)); done; echo END",
@@ -129,7 +129,7 @@ def test_workspace_layout_and_removal(sb):
         assert ws.workspace.is_dir() and ws.task_dir.is_dir() and ws.home.is_dir()
         assert ws.venv == root / "venv" and not ws.venv.exists()
         assert ws.prompt_file == ws.task_dir / "prompt.txt"
-        assert root.name.startswith("rewind-ws-")
+        assert root.name.startswith("hindfix-ws-")
     assert not root.exists()
 
 
@@ -168,34 +168,34 @@ def test_second_concurrent_workspace_raises(sb):
 
 
 def test_env_isolation(sb, monkeypatch):
-    monkeypatch.setenv("REWIND_TEST_SENTINEL", "secret")
-    monkeypatch.setenv("REWIND_TEST_PASS", "ok")
+    monkeypatch.setenv("HINDFIX_TEST_SENTINEL", "secret")
+    monkeypatch.setenv("HINDFIX_TEST_PASS", "ok")
     with sb.workspace() as ws:
         e = sb.env(ws)
-        assert "REWIND_TEST_SENTINEL" not in e
-        assert "REWIND_TEST_PASS" not in e
+        assert "HINDFIX_TEST_SENTINEL" not in e
+        assert "HINDFIX_TEST_PASS" not in e
         assert e["HOME"] == str(ws.home)
         assert e["PATH"].split(":")[0] == str(ws.venv / "bin")
         assert e["VIRTUAL_ENV"] == str(ws.venv)
-        assert e["REWIND_WORKSPACE"] == str(ws.workspace)
-        assert e["REWIND_PROMPT_FILE"] == str(ws.prompt_file)
-        assert e["PIP_CACHE_DIR"] == os.environ["REWIND_PIP_CACHE"]
+        assert e["HINDFIX_WORKSPACE"] == str(ws.workspace)
+        assert e["HINDFIX_PROMPT_FILE"] == str(ws.prompt_file)
+        assert e["PIP_CACHE_DIR"] == os.environ["HINDFIX_PIP_CACHE"]
         assert Path(e["PIP_CACHE_DIR"]).is_dir()
         assert e["LANG"] == e["LC_ALL"] == "C.UTF-8"
         git = shutil.which("git")
         if git:
             assert os.path.dirname(git) in e["PATH"].split(":")
 
-        e2 = sb.env(ws, passthrough=["REWIND_TEST_PASS", "REWIND_NOT_SET_ANYWHERE"],
+        e2 = sb.env(ws, passthrough=["HINDFIX_TEST_PASS", "HINDFIX_NOT_SET_ANYWHERE"],
                     home="host", extra={"LANG": "en_US.UTF-8", "FOO": "bar"})
-        assert e2["REWIND_TEST_PASS"] == "ok"
-        assert "REWIND_NOT_SET_ANYWHERE" not in e2
-        assert "REWIND_TEST_SENTINEL" not in e2
+        assert e2["HINDFIX_TEST_PASS"] == "ok"
+        assert "HINDFIX_NOT_SET_ANYWHERE" not in e2
+        assert "HINDFIX_TEST_SENTINEL" not in e2
         assert e2["HOME"] == os.environ["HOME"]
         assert e2["LANG"] == "en_US.UTF-8" and e2["FOO"] == "bar"
 
         # and in an actual child process
-        r = sb.run('echo "[$REWIND_TEST_SENTINEL][$HOME]"', cwd=ws.workspace, env=e)
+        r = sb.run('echo "[$HINDFIX_TEST_SENTINEL][$HOME]"', cwd=ws.workspace, env=e)
         assert r.stdout.strip() == f"[][{ws.home}]"
 
 
@@ -330,7 +330,7 @@ def test_init_single_commit(repo, tmp_path, monkeypatch):
     assert _git(dest, "rev-list", "--all", "--count").strip() == "1"
     assert _git(dest, "remote").strip() == ""
     assert _git(dest, "tag").strip() == ""
-    assert _git(dest, "log", "-1", "--format=%an <%ae>|%s").strip() == "rewind <rewind@localhost>|base"
+    assert _git(dest, "log", "-1", "--format=%an <%ae>|%s").strip() == "hindfix <hindfix@localhost>|base"
     assert _git(dest, "status", "--porcelain").strip() == ""
     files = _git(dest, "ls-files").split()
     assert "pkg/mod.py" in files and not any("__pycache__" in f for f in files)
@@ -348,23 +348,23 @@ def test_init_single_commit_empty_tree(tmp_path):
 def test_sweep_removes_only_dead_owners(tmp_path, monkeypatch):
     import subprocess
     import tempfile as _tf
-    from rewind.sandbox import OWNER_FILE, sweep_stale_workspaces
+    from hindfix.sandbox import OWNER_FILE, sweep_stale_workspaces
 
     monkeypatch.setattr(_tf, "tempdir", str(tmp_path))
     dead = subprocess.Popen(["true"]); dead.wait()
-    live, gone, legacy = tmp_path / "rewind-ws-live", tmp_path / "rewind-ws-gone", tmp_path / "rewind-ws-old"
+    live, gone, legacy = tmp_path / "hindfix-ws-live", tmp_path / "hindfix-ws-gone", tmp_path / "hindfix-ws-old"
     for d in (live, gone, legacy):
         d.mkdir()
     (live / OWNER_FILE).write_text(str(os.getpid()))
     (gone / OWNER_FILE).write_text(str(dead.pid))
     os.utime(legacy, (0, 0))  # no owner file and ancient
     removed = sweep_stale_workspaces()
-    assert sorted(p.name for p in removed) == ["rewind-ws-gone", "rewind-ws-old"]
+    assert sorted(p.name for p in removed) == ["hindfix-ws-gone", "hindfix-ws-old"]
     assert live.exists() and not gone.exists() and not legacy.exists()
 
 
 def test_write_fresh_and_read_untrusted_never_follow_links(tmp_path):
-    from rewind.sandbox import read_untrusted, write_fresh
+    from hindfix.sandbox import read_untrusted, write_fresh
 
     outside = tmp_path / "outside.txt"
     outside.write_text("keep me")
@@ -383,7 +383,7 @@ def test_write_fresh_and_read_untrusted_never_follow_links(tmp_path):
 
 
 def test_parse_junit_ignores_a_link(tmp_path):
-    from rewind.validate import parse_junit
+    from hindfix.validate import parse_junit
 
     real = tmp_path / "real.xml"
     real.write_text('<testsuite><testcase classname="t" name="a"/></testsuite>')
@@ -394,7 +394,7 @@ def test_parse_junit_ignores_a_link(tmp_path):
 
 
 def test_rmtree_does_not_chmod_link_targets(tmp_path):
-    from rewind.sandbox import _force_rmtree
+    from hindfix.sandbox import _force_rmtree
 
     outside = tmp_path / "outside.txt"
     outside.write_text("x")
@@ -408,24 +408,24 @@ def test_rmtree_does_not_chmod_link_targets(tmp_path):
     assert outside.read_text() == "x" and (outside.stat().st_mode & 0o777) == 0o400
 
 
-def test_sweep_spares_processes_rewind_did_not_start(tmp_path, monkeypatch):
+def test_sweep_spares_processes_hindfix_did_not_start(tmp_path, monkeypatch):
     """A stale workspace is removed, but only processes started through a
-    rewind sandbox are killed: not a shell someone left open in the folder."""
+    hindfix sandbox are killed: not a shell someone left open in the folder."""
     import signal
     import subprocess
     import sys
     import tempfile as _tf
-    from rewind.sandbox import OWNER_FILE, sweep_stale_workspaces
+    from hindfix.sandbox import OWNER_FILE, sweep_stale_workspaces
 
     monkeypatch.setattr(_tf, "tempdir", str(tmp_path))
     dead = subprocess.Popen(["true"]); dead.wait()
-    stale = tmp_path / "rewind-ws-stale"
+    stale = tmp_path / "hindfix-ws-stale"
     stale.mkdir()
     (stale / OWNER_FILE).write_text(str(dead.pid))
     code = "import time; time.sleep(120)"
     base_env = {"PATH": os.environ["PATH"]}
     bystander = subprocess.Popen([sys.executable, "-c", code], cwd=stale, env=base_env)
-    leftover = subprocess.Popen([sys.executable, "-c", code], cwd=stale, env={**base_env, "REWIND_WS_TOKEN": "abc"})
+    leftover = subprocess.Popen([sys.executable, "-c", code], cwd=stale, env={**base_env, "HINDFIX_WS_TOKEN": "abc"})
     try:
         time.sleep(0.5)
         assert sweep_stale_workspaces() == [stale]
@@ -441,7 +441,7 @@ def test_sweep_spares_processes_rewind_did_not_start(tmp_path, monkeypatch):
 def test_overlay_replaces_a_link_without_writing_through_it(toy_repo, tmp_path):
     """Restoring a test file over a symlink replaces the link; the file it
     pointed at is untouched."""
-    from rewind.sandbox import export_tree, overlay_files
+    from hindfix.sandbox import export_tree, overlay_files
 
     dest = tmp_path / "dest"
     export_tree(toy_repo, "HEAD", dest)
@@ -464,7 +464,7 @@ def test_init_single_commit_is_stable_under_repetition(toy_repo, tmp_path):
     background maintenance. The race (maintenance.lock vanishing mid-copy)
     showed up only under load, in the full suite; this does not reproduce it
     reliably on its own."""
-    from rewind.sandbox import export_tree, host_git, init_single_commit, trusted_git_dir
+    from hindfix.sandbox import export_tree, host_git, init_single_commit, trusted_git_dir
 
     for i in range(25):
         dest = tmp_path / f"ws{i}" / "workspace"

@@ -1,31 +1,33 @@
-# rewind
+# hindfix
 
 **Turn any Git repo's own history into a benchmark for coding agents.**
 
-rewind finds past bug fixes in a repository, rewinds the code to just before
+hindfix finds past bug fixes in a repository, winds the code back to just before
 each one, asks an agent to make the fix from the commit message, and scores the
 result with the tests the real fix added. Your repo, your bugs, your agent: no
 public benchmark the model may have memorised.
 
 ```sh
-rewind all https://github.com/you/project.git --agent claude --agent oracle --agent noop
-open .rewind/report.html
+hindfix all https://github.com/you/project.git --agent claude --agent oracle --agent noop
+open .hindfix/report.html
 ```
 
 ## Example
 
 Claude Code (Sonnet) on [tomlkit](https://github.com/python-poetry/tomlkit),
-10 fixes from Oct–Dec 2026, run in Docker:
+30 bug fixes from its history, run twice in Docker:
 
 | Agent | Resolved | Tests fixed | |
 | --- | ---: | ---: | --- |
-| claude | 7/10 (70%) | 41/56 (73%) | the agent under test |
-| oracle | 12/12 (100%) | 65/65 (100%) | applies the real fix: must be 100% |
-| noop | 0/12 (0%) | 0/65 (0%) | changes nothing: must be 0% |
+| claude | 27/30 (90%) | 112/127 (88%) | the agent under test (best of two runs) |
+| oracle | 30/30 (100%) | 127/127 (100%) | applies the real fix: must be 100% |
+| noop | 0/30 (0%) | 0/127 (0%) | changes nothing: must be 0% |
 
-The same agent scored 8/10 in an earlier run on the same tasks, so the report
-shows every run's score, not only the latest. The HTML report has the standings,
-a task-by-task grid with each patch and log, and the caveats.
+The two runs scored 26/30 and 27/30 and disagreed on one task, so the report
+shows every run's score, not only the latest. Three bugs beat the agent both
+times. About $1.60 a run at API prices, median 15 seconds a task. The HTML
+report has the standings, a task-by-task grid with each patch and log, and the
+caveats.
 
 ## How it works
 
@@ -40,7 +42,7 @@ mine  →  validate  →  run  →  report
 | **run** | Gives each agent a fresh copy of the code before the fix, with no history to look up the answer, then scores its changes in a clean copy with the real fix's tests. |
 | **report** | Writes `report.md` and a self-contained `report.html`. |
 
-Each stage reads and writes JSON under `./.rewind/`, so any stage can be rerun
+Each stage reads and writes JSON under `./.hindfix/`, so any stage can be rerun
 on its own. A task counts as resolved when every test the fix made pass now
 passes and no test that passed before breaks.
 
@@ -49,7 +51,7 @@ passes and no test that passed before breaks.
 Needs Python 3.11+, git, and Docker for the isolated backend.
 
 ```sh
-git clone https://github.com/dotcomaki/rewind.git && cd rewind
+git clone https://github.com/dotcomaki/hindfix.git && cd hindfix
 python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
 ```
 
@@ -58,11 +60,11 @@ On a Mac without Docker Desktop: `brew install colima docker && colima start`.
 ## Commands
 
 ```sh
-rewind mine <repo-path-or-url> [--since 2025-06-01] [--max-commits 500] [--no-keyword-filter]
-rewind validate [--limit N] [--sandbox docker]      # stops once N tasks are valid
-rewind run --agent NAME [--agent NAME ...] [--limit 10] [--task ID ...] [--hints] [--sandbox docker]
-rewind report
-rewind all <repo-path-or-url> --agent NAME [--limit 10] [--sandbox docker]
+hindfix mine <repo-path-or-url> [--since 2025-06-01] [--max-commits 500] [--no-keyword-filter]
+hindfix validate [--limit N] [--sandbox docker]      # stops once N tasks are valid
+hindfix run --agent NAME [--agent NAME ...] [--limit 10] [--task ID ...] [--hints] [--sandbox docker]
+hindfix report
+hindfix all <repo-path-or-url> --agent NAME [--limit 10] [--sandbox docker]
 ```
 
 | Option | Use it to |
@@ -70,11 +72,11 @@ rewind all <repo-path-or-url> --agent NAME [--limit 10] [--sandbox docker]
 | `--since DATE` | keep only fixes newer than the model's training data |
 | `--task ID` | rerun specific tasks |
 | `--hints` | also tell the agent the hidden tests' names and the function signatures they call, never the test code; scored as a separate entry, e.g. `claude+hints` (Python repos only) |
-| `--sandbox` | choose `local` or `docker` for this command, overriding `rewind.toml` |
+| `--sandbox` | choose `local` or `docker` for this command, overriding `hindfix.toml` |
 
 ## Configuration
 
-`rewind.toml` in the current directory; the shipped one is commented throughout.
+`hindfix.toml` in the current directory; the shipped one is commented throughout.
 
 ```toml
 [repo]
@@ -95,7 +97,8 @@ Scoring reads JUnit XML, so any test runner that writes it works.
 Run them on the docker backend: it uses a `node:<node>-slim` image with corepack
 enabled, so pnpm and yarn install the version the repo's `packageManager` field
 pins. Vitest writes JUnit built in; for Jest, add `jest-junit` in the install
-command. Example for [unjs/ufo](https://github.com/unjs/ufo):
+command. Tested on [unjs/ufo](https://github.com/unjs/ufo): 10 valid tasks,
+oracle 10/10, noop 0/10. Its config:
 
 ```toml
 [repo]
@@ -106,7 +109,7 @@ test = "pnpm exec vitest run --reporter=junit --outputFile={junit} {files}"
 ```
 
 Language rules (which files are tests, which files a patch may not touch,
-default commands) live in a `LanguageProfile` in `rewind/models.py`.
+default commands) live in a `LanguageProfile` in `hindfix/models.py`.
 </details>
 
 ## Agents
@@ -115,11 +118,11 @@ Two built-in agents check the harness itself: **oracle** applies the real fix
 and must score 100%, and **noop** changes nothing and must score 0%. The
 report's first line says whether both held.
 
-Any command-line agent can compete. Add a table to `rewind.toml`:
+Any command-line agent can compete. Add a table to `hindfix.toml`:
 
 ```toml
 [agents.my-agent]
-cmd = 'my-agent --task "$(cat "$REWIND_PROMPT_FILE")" --yes'
+cmd = 'my-agent --task "$(cat "$HINDFIX_PROMPT_FILE")" --yes'
 env = ["MY_AGENT_API_KEY", "MY_AGENT_MODE=batch"]   # passed through, or set
 setup = []          # commands run first; on docker, baked into the image
 docker_setup = []   # docker only: installs into the image, e.g. the agent's CLI
@@ -128,8 +131,8 @@ timeout_s = 900
 ```
 
 The agent runs in the workspace and must edit files and exit. It sees only the
-variables named in `env`, plus `REWIND_WORKSPACE` and `REWIND_PROMPT_FILE`. If
-it prints JSON with `total_cost_usd`, `num_turns` and `usage`, rewind records
+variables named in `env`, plus `HINDFIX_WORKSPACE` and `HINDFIX_PROMPT_FILE`. If
+it prints JSON with `total_cost_usd`, `num_turns` and `usage`, hindfix records
 cost, turns and tokens.
 
 The shipped **claude** agent runs Claude Code headless with your CLAUDE.md,
@@ -142,7 +145,7 @@ run `claude setup-token` and export `CLAUDE_CODE_OAUTH_TOKEN`.
 |  | `docker` | `local` (default) |
 | --- | --- | --- |
 | Where the agent runs | its own container, as your uid, no capabilities, read-only system files | a temp folder, as you |
-| What it can see | only its workspace, the prompt, its environment and a throwaway home folder | your whole machine, including rewind's task files and the real fix |
+| What it can see | only its workspace, the prompt, its environment and a throwaway home folder | your whole machine, including hindfix's task files and the real fix |
 | Limits | memory, CPUs and processes | none |
 | On timeout | every process stopped; if that fails, the container is paused | the process group is stopped |
 | Use it for | any agent | agents you trust to try honestly |
@@ -156,11 +159,11 @@ config are kept but flagged in the report.
 <details>
 <summary><b>Docker backend details and known limits</b></summary>
 
-- Rewind's own files (the captured patch, its git metadata) stay in folders the
+- Hindfix's own files (the captured patch, its git metadata) stay in folders the
   container never sees. Host code never reads or writes through a link in the
   workspace, and never runs the workspace's git configuration.
 - Agent install steps are baked into a cached image once per setup list.
-  Workspaces live under `~/.cache/rewind/ws`, because Colima only shares your
+  Workspaces live under `~/.cache/hindfix/ws`, because Colima only shares your
   home folder with its VM.
 - **Open network.** Agents need it to call their APIs, so an agent could
   download a public repo's later history, fix included. Set
@@ -198,7 +201,7 @@ your CI (GitHub Actions)                    dashboard
 | CLI: mine, validate, run, report | done |
 | Docker isolation | done |
 | Python repos | done |
-| JavaScript and TypeScript repos | in testing |
+| JavaScript and TypeScript repos | done |
 | GitHub Action runner | planned |
 | Hosted dashboard with history and alerts | planned |
 

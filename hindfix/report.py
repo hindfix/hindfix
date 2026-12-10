@@ -1,6 +1,6 @@
 """Report stage: turn task files and run results into report.md and report.html.
 
-Reads .rewind/meta.json, .rewind/tasks/*.json and every .rewind/runs/<run_id>/
+Reads .hindfix/meta.json, .hindfix/tasks/*.json and every .hindfix/runs/<run_id>/
 in chronological order. For each (task, agent) pair the latest result wins.
 Only valid tasks with at least one result appear in the per-task table.
 """
@@ -56,15 +56,15 @@ CAVEATS = [
 
 SANDBOX_LOCAL = (
     "The local backend does not confine filesystem or network access: agents run as the invoking user. "
-    "An agent that goes looking can find the rewind process's directory, which holds the task files and "
+    "An agent that goes looking can find the hindfix process's directory, which holds the task files and "
     "the real fix. Leftover agent processes are killed before scoring. Treat local scores of agents you "
     "don't trust as unverified; run them with `--sandbox docker`."
 )
 SANDBOX_DOCKER = (
     "Agents ran in a container per task, as an unprivileged user with no capabilities, seeing only the "
-    "workspace, the prompt, its venv and a throwaway HOME: not the host, not rewind's task files or the "
+    "workspace, the prompt, its venv and a throwaway HOME: not the host, not hindfix's task files or the "
     "real fix. The network stays open, because agents call their APIs: an agent could still download a "
-    "public repository's later history, and rewind does not prevent that (set `network = \"none\"` for "
+    "public repository's later history, and hindfix does not prevent that (set `network = \"none\"` for "
     "agents that work offline). The agent's own source changes run inside the test process, as they must, "
     "so a patch that tampers with test reporting is possible in principle; patches are kept for inspection."
 )
@@ -378,7 +378,7 @@ def _md_table(header: list[str], rows: list[list[str]], right: set[int] = frozen
 
 
 def render_markdown(ctx: dict) -> str:
-    L: list[str] = [f"# rewind report: {_md(ctx['repo'])}", "", f"**{_md(ctx['headline'])}**", ""]
+    L: list[str] = [f"# hindfix report: {_md(ctx['repo'])}", "", f"**{_md(ctx['headline'])}**", ""]
     if ctx["harness"]:
         h = ctx["harness"]
         parts = ", ".join(f"{n} {f}" + ("" if ok else f" ({e})") for n, f, ok, e in h["checks"])

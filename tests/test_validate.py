@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from rewind.validate import SideOutcome, build_test_command, parse_junit
+from hindfix.validate import SideOutcome, build_test_command, parse_junit
 
 JUNIT = """<?xml version="1.0" encoding="utf-8"?>
 <testsuites><testsuite name="pytest" tests="4">
@@ -47,9 +47,9 @@ def test_build_test_command_quotes_paths():
 
 # ---------------------------------------------------------------- milestone 2 check (real installs)
 
-from rewind import models  # noqa: E402
-from rewind.mine import mine_repo  # noqa: E402
-from rewind.validate import validate_tasks  # noqa: E402
+from hindfix import models  # noqa: E402
+from hindfix.mine import mine_repo  # noqa: E402
+from hindfix.validate import validate_tasks  # noqa: E402
 
 
 def test_validate_toy_repo(toy, workdir):

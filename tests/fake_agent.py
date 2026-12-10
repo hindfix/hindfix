@@ -22,7 +22,7 @@ def sh(*args: str) -> str:
 
 def main() -> int:
     mode = sys.argv[1] if len(sys.argv) > 1 else "fix"
-    prompt = Path(os.environ["REWIND_PROMPT_FILE"]).read_text()
+    prompt = Path(os.environ["HINDFIX_PROMPT_FILE"]).read_text()
     assert "clamp" in prompt.lower(), "prompt should carry the statement"
     print("PROMPT_OK")
     print(f"GIT_COMMITS={sh('git', 'rev-list', '--all', '--count')}")
@@ -33,9 +33,9 @@ def main() -> int:
     except KeyError:  # in a container the host uid has no passwd entry
         real_home = None
     print(f"HOME_IS_TEMP={os.environ['HOME'] != real_home}")
-    print(f"HOST_HOME_VISIBLE={os.path.isdir(os.path.expanduser('~' + os.environ.get('REWIND_HOST_USER', 'nobody-at-all')))}")
+    print(f"HOST_HOME_VISIBLE={os.path.isdir(os.path.expanduser('~' + os.environ.get('HINDFIX_HOST_USER', 'nobody-at-all')))}")
     print(f"CWD={os.getcwd()}")
-    print(f"SECRET_VISIBLE={'REWIND_TEST_SECRET' in os.environ}")
+    print(f"SECRET_VISIBLE={'HINDFIX_TEST_SECRET' in os.environ}")
     if mode == "sleep":
         time.sleep(600)
     if mode == "crash":

@@ -1,7 +1,7 @@
 import pytest
 
-from rewind.mine import split_files
-from rewind.models import JAVASCRIPT, PYTHON, RepoConfig, get_profile, load_config
+from hindfix.mine import split_files
+from hindfix.models import JAVASCRIPT, PYTHON, RepoConfig, get_profile, load_config
 
 
 @pytest.mark.parametrize("path,expected", [
@@ -59,21 +59,21 @@ def test_unknown_language_fails_fast():
 
 
 def test_load_config_reads_language(tmp_path):
-    p = tmp_path / "rewind.toml"
+    p = tmp_path / "hindfix.toml"
     p.write_text('[repo]\nlanguage = "javascript"\n')
     assert load_config(p).repo.profile is JAVASCRIPT
 
 
 def test_dependency_dirs_are_outside_the_tamper_check(tmp_path):
     from types import SimpleNamespace
-    from rewind.evaluate import changed_protected_files
-    from rewind.models import JAVASCRIPT
+    from hindfix.evaluate import changed_protected_files
+    from hindfix.models import JAVASCRIPT
     assert JAVASCRIPT.is_dependency_path("node_modules/.pnpm/x/node_modules/x/test/a.js")
     assert JAVASCRIPT.is_dependency_path("packages/a/node_modules/b/index.js")
     assert not JAVASCRIPT.is_dependency_path("src/node_modules_helper.ts")
     ws = tmp_path / "ws"
     ws.mkdir()
-    from rewind.sandbox import host_git, init_single_commit
+    from hindfix.sandbox import host_git, init_single_commit
     (ws / ".gitignore").write_text("node_modules\n")
     init_single_commit(ws)
     dep = ws / "node_modules/deep-is/test"

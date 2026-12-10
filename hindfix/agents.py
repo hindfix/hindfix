@@ -83,11 +83,11 @@ class OracleAgent(Agent):
 
 
 class ShellAgent(Agent):
-    """Any agent invoked as a shell command, configured in rewind.toml.
+    """Any agent invoked as a shell command, configured in hindfix.toml.
 
     Runs each `setup` command, then `cmd`, with cwd = ws.workspace and the env
     built by the sandbox (only the variables named in `env`, plus
-    REWIND_WORKSPACE and REWIND_PROMPT_FILE). `timeout_s` bounds the whole
+    HINDFIX_WORKSPACE and HINDFIX_PROMPT_FILE). `timeout_s` bounds the whole
     agent (setup included)."""
 
     def __init__(self, cfg: AgentConfig):
@@ -215,7 +215,7 @@ def get_agent(name: str, config: Config) -> Agent:
     if name in config.agents:
         cfg = config.agents[name]
         if not cfg.cmd.strip():
-            raise ValueError(f"agent {name!r} has no cmd in rewind.toml")
+            raise ValueError(f"agent {name!r} has no cmd in hindfix.toml")
         return ShellAgent(cfg)
     known = sorted({*BUILTIN, *config.agents})
     raise ValueError(f"unknown agent {name!r}; known: {', '.join(known)}")

@@ -1,4 +1,4 @@
-"""rewind command line: mine -> validate -> run -> report."""
+"""hindfix command line: mine -> validate -> run -> report."""
 from __future__ import annotations
 
 from typing import List, Optional
@@ -32,7 +32,7 @@ def mine(
     from . import mine as mine_mod
 
     tasks = mine_mod.mine_repo(repo, max_commits=max_commits, since=since, keyword_filter=keyword_filter)
-    typer.echo(f"{len(tasks)} candidate tasks written to .rewind/tasks/")
+    typer.echo(f"{len(tasks)} candidate tasks written to .hindfix/tasks/")
 
 
 @app.command()

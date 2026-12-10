@@ -4,9 +4,9 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
-from rewind import mine
-from rewind.cli import app
-from rewind.models import RepoMeta, Task, git, is_test_file, make_task_id, meta_path
+from hindfix import mine
+from hindfix.cli import app
+from hindfix.models import RepoMeta, Task, git, is_test_file, make_task_id, meta_path
 
 
 def test_mine_finds_exactly_the_fix_candidates(toy, workdir):
@@ -149,17 +149,17 @@ def test_cli_mine(toy_repo, workdir):
     result = CliRunner().invoke(app, ["mine", str(toy_repo)])
     assert result.exit_code == 0, result.output
     assert "2 candidate tasks" in result.output
-    assert len(list(Path(".rewind/tasks").glob("*.json"))) == 2
-    assert Path(".rewind/meta.json").exists()
+    assert len(list(Path(".hindfix/tasks").glob("*.json"))) == 2
+    assert Path(".hindfix/meta.json").exists()
 
 
 def test_clone_from_url(toy, workdir):
-    """A file:// URL goes through the clone path into .rewind/repo, and a rerun fetches."""
+    """A file:// URL goes through the clone path into .hindfix/repo, and a rerun fetches."""
     path, shas = toy
     url = path.resolve().as_uri()
     tasks = mine.mine_repo(url)
     assert {t.fix_commit for t in tasks} == {shas["real_fix"], shas["fake_fix"]}
     meta = RepoMeta.load()
-    assert Path(meta.path) == (workdir / ".rewind" / "repo").resolve()
+    assert Path(meta.path) == (workdir / ".hindfix" / "repo").resolve()
     assert meta.branch == "main"
     assert len(mine.mine_repo(url)) == 2  # reuse existing clone

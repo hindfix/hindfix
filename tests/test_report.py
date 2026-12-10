@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from rewind import report
-from rewind.models import (
+from hindfix import report
+from hindfix.models import (
     REJECT_FLAKY,
     REJECT_INSTALL_FAILED,
     STATUS_REJECTED,
@@ -55,7 +55,7 @@ def _write_run(run_id: str, results: list[Result], missing: set[tuple[str, str]]
 
 
 def build_fixture_state() -> None:
-    """Populate ./.rewind with meta, 5 tasks and two runs (cwd must be set)."""
+    """Populate ./.hindfix with meta, 5 tasks and two runs (cwd must be set)."""
     RepoMeta(
         repo="toy",
         source="https://example.com/toy.git",
@@ -154,7 +154,7 @@ def _parse(html: str) -> _Checker:
 def test_writes_both_files(state: Path):
     paths = report.write_report()
     assert [p.name for p in paths] == ["report.md", "report.html"]
-    assert all(p.parent == Path(".rewind") and p.exists() for p in paths)
+    assert all(p.parent == Path(".hindfix") and p.exists() for p in paths)
 
 
 def test_scoreboard(state: Path):
@@ -211,7 +211,7 @@ def test_every_percentage_has_counts(state: Path):
 
 
 def test_latest_result_wins(state: Path):
-    ctx = report.build_context(Path(".rewind"))
+    ctx = report.build_context(Path(".hindfix"))
     t1 = next(t for t in ctx["tasks"] if t.task_id == "toy__00000001")
     oracle = t1.cells[ctx["agents"].index("oracle")]
     assert oracle.status == "pass"
@@ -220,7 +220,7 @@ def test_latest_result_wins(state: Path):
 
 
 def test_task_table(state: Path):
-    ctx = report.build_context(Path(".rewind"))
+    ctx = report.build_context(Path(".hindfix"))
     ids = [t.task_id for t in ctx["tasks"]]
     assert ids == ["toy__00000003", "toy__00000002", "toy__00000001"]  # valid only, newest fix first
     t3 = ctx["tasks"][0]

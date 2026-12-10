@@ -1,8 +1,8 @@
 from pathlib import Path
 
-from rewind import models
-from rewind.hints import build_hints, changed_interface, interface, render_hints_prompt, hidden_test_names
-from rewind.models import Task, clean_statement
+from hindfix import models
+from hindfix.hints import build_hints, changed_interface, interface, render_hints_prompt, hidden_test_names
+from hindfix.models import Task, clean_statement
 
 BASE = '''
 LIMIT = 3
@@ -59,7 +59,7 @@ def test_test_names_from_junit_ids():
 
 
 def test_toy_hints_prompt(toy, workdir):
-    from rewind.mine import mine_repo
+    from hindfix.mine import mine_repo
 
     path, shas = toy
     mine_repo(str(path))
@@ -85,9 +85,9 @@ def test_clean_statement_strips_trailers():
 
 def test_hints_refused_for_non_python(toy, workdir):
     import pytest as _pytest
-    from rewind.evaluate import run_agents
-    from rewind.mine import mine_repo
-    from rewind.models import Config, RepoConfig
+    from hindfix.evaluate import run_agents
+    from hindfix.mine import mine_repo
+    from hindfix.models import Config, RepoConfig
 
     mine_repo(str(toy[0]))
     with _pytest.raises(ValueError, match="Python repos only"):

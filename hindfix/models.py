@@ -16,7 +16,7 @@ from typing import Any
 
 # ---------------------------------------------------------------- state paths
 
-STATE_DIR = Path(".rewind")
+STATE_DIR = Path(".hindfix")
 
 
 def state_dir() -> Path:
@@ -252,7 +252,7 @@ class RepoMeta:
     @classmethod
     def load(cls) -> "RepoMeta":
         if not meta_path().exists():
-            raise FileNotFoundError("No .rewind/meta.json: run `rewind mine <repo>` first.")
+            raise FileNotFoundError("No .hindfix/meta.json: run `hindfix mine <repo>` first.")
         return cls(**json.loads(meta_path().read_text()))
 
 
@@ -294,10 +294,10 @@ class Result:
 
 
 # Run directory layout (written by evaluate, read by report):
-#   .rewind/runs/<run_id>/results.jsonl          one Result per line
-#   .rewind/runs/<run_id>/patches/<task_id>__<agent>.diff
-#   .rewind/runs/<run_id>/logs/<task_id>__<agent>.log      agent stdout+stderr
-#   .rewind/runs/<run_id>/logs/<task_id>__<agent>.eval.log evaluation output
+#   .hindfix/runs/<run_id>/results.jsonl          one Result per line
+#   .hindfix/runs/<run_id>/patches/<task_id>__<agent>.diff
+#   .hindfix/runs/<run_id>/logs/<task_id>__<agent>.log      agent stdout+stderr
+#   .hindfix/runs/<run_id>/logs/<task_id>__<agent>.eval.log evaluation output
 # run_id = UTC timestamp "YYYYmmddTHHMMSSZ", so runs sort chronologically.
 # Result.patch_path / log_path are relative to the run directory.
 
@@ -357,7 +357,7 @@ class AgentConfig:
 
 @dataclass
 class SandboxConfig:
-    """[sandbox] in rewind.toml. backend: "local" (default) or "docker".
+    """[sandbox] in hindfix.toml. backend: "local" (default) or "docker".
     The rest applies to docker only."""
 
     backend: str = "local"
@@ -375,7 +375,7 @@ class Config:
 
 
 def load_config(path: Path | None = None) -> Config:
-    path = path or Path("rewind.toml")
+    path = path or Path("hindfix.toml")
     if not path.exists():
         return Config()
     raw = tomllib.loads(path.read_text())

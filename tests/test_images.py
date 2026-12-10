@@ -11,20 +11,20 @@ from pathlib import Path
 
 import pytest
 
-from rewind import images
+from hindfix import images
 
 pytestmark = pytest.mark.skipif(not images.docker_available(), reason="docker not available")
 
 PY = f"{sys.version_info.major}.{sys.version_info.minor}"
 # Colima only shares the user's home with containers, so bind mounts live here.
-WS_ROOT = Path.home() / ".cache" / "rewind" / "ws"
+WS_ROOT = Path.home() / ".cache" / "hindfix" / "ws"
 
 
 def _run(tag: str, *cmd: str, mount: Path | None = None) -> subprocess.CompletedProcess:
     args = ["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}",
-            "-e", "HOME=/home/rewind"]
+            "-e", "HOME=/home/hindfix"]
     if mount is not None:
-        args += ["-v", f"{mount}:/home/rewind"]
+        args += ["-v", f"{mount}:/home/hindfix"]
     return subprocess.run(args + [tag, *cmd], capture_output=True, text=True, timeout=300)
 
 
@@ -45,7 +45,7 @@ def mount_dir():
 
 def test_base_image_builds_and_is_reused():
     tag = images.base_image(PY)
-    assert tag.startswith(f"rewind-base:py{PY}-")
+    assert tag.startswith(f"hindfix-base:py{PY}-")
     images._ready.discard(tag)  # force the docker image inspect path
     t0 = time.monotonic()
     assert images.base_image(PY) == tag
@@ -61,7 +61,7 @@ def test_base_image_tools_and_host_uid(mount_dir: Path):
     tag = images.base_image(PY)
     r = _run(tag, "sh", "-c",
              f"id -u; id -g; git --version; python{PY} --version; echo $PIP_DISABLE_PIP_VERSION_CHECK;"
-             " stat -c %a /home/rewind; ps -p 1 >/dev/null && echo ps-ok")
+             " stat -c %a /home/hindfix; ps -p 1 >/dev/null && echo ps-ok")
     assert r.returncode == 0, r.stderr
     lines = r.stdout.split("\n")
     assert lines[0] == str(os.getuid()) and lines[1] == str(os.getgid())
@@ -72,7 +72,7 @@ def test_base_image_tools_and_host_uid(mount_dir: Path):
     assert lines[6] == "ps-ok"
 
     r = _run(tag, "sh", "-c",
-             f"python{PY} -m venv /home/rewind/venv && /home/rewind/venv/bin/python -c 'print(42)'",
+             f"python{PY} -m venv /home/hindfix/venv && /home/hindfix/venv/bin/python -c 'print(42)'",
              mount=mount_dir)
     assert r.returncode == 0, r.stderr
     assert r.stdout.strip() == "42"
@@ -88,7 +88,7 @@ def test_agent_image_bakes_setup_and_is_reused():
     setup = [f"echo ok > /opt/marker && chmod a+r /opt/marker  # {uuid.uuid4().hex}"]
     tag = images.agent_image(PY, setup)
     try:
-        assert tag.startswith("rewind-agent:")
+        assert tag.startswith("hindfix-agent:")
         r = _run(tag, "cat", "/opt/marker")
         assert r.returncode == 0, r.stderr
         assert r.stdout.strip() == "ok"
@@ -104,7 +104,7 @@ def test_agent_image_bakes_setup_and_is_reused():
 
 
 def test_agent_image_failing_setup_raises():
-    marker = f"rewind-test-{uuid.uuid4().hex[:8]}"
+    marker = f"hindfix-test-{uuid.uuid4().hex[:8]}"
     with pytest.raises(RuntimeError) as ei:
         images.agent_image(PY, [f"echo {marker}", "exit 7"])
     msg = str(ei.value)
@@ -115,11 +115,11 @@ def test_agent_image_failing_setup_raises():
 def test_node_base_dockerfile_shape():
     """JavaScript repos get a node:<v>-slim base with the same tools, plus corepack.
     (Text only: building it is covered when a JavaScript repo runs.)"""
-    from rewind.images import _base_dockerfile
+    from hindfix.images import _base_dockerfile
 
     df = _base_dockerfile("3.12", node="22")
     assert df.startswith("FROM node:22-slim\n")
-    assert "git ca-certificates curl procps" in df and "chmod 1777 /home/rewind" in df
+    assert "git ca-certificates curl procps" in df and "chmod 1777 /home/hindfix" in df
     assert "corepack enable" in df
     assert _base_dockerfile("3.12").startswith("FROM python:3.12-slim\n")
     with pytest.raises(ValueError):

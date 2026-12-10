@@ -3,17 +3,17 @@
 Two layers, both built locally with `docker build -t TAG -` (Dockerfile on
 stdin, no build context) and reused when the tag already exists:
 
-    rewind-base:py<python>-<hash>   python:<python>-slim + git, curl, procps,
-                                    ca-certificates; /home/rewind (mode 1777)
-    rewind-base:node<node>-<hash>   the same on node:<node>-slim (JavaScript
+    hindfix-base:py<python>-<hash>   python:<python>-slim + git, curl, procps,
+                                    ca-certificates; /home/hindfix (mode 1777)
+    hindfix-base:node<node>-<hash>   the same on node:<node>-slim (JavaScript
                                     repos), with corepack enabled for pnpm/yarn
-    rewind-agent:<hash>             base + an agent's `setup` commands, run as
+    hindfix-agent:<hash>             base + an agent's `setup` commands, run as
                                     root at build time
 
 Tags carry a content hash of what went into them, so editing the Dockerfile
 or an agent's setup list builds a fresh image instead of reusing a stale one.
 
-Containers run as the host uid:gid (not root) with HOME=/home/rewind bind
+Containers run as the host uid:gid (not root) with HOME=/home/hindfix bind
 mounted, so whatever `setup` installs must land on PATH and be readable and
 executable by an arbitrary non-root uid (install system-wide, not under $HOME).
 """
@@ -29,16 +29,16 @@ from typing import Sequence
 BUILD_TIMEOUT_S = 1800
 _TAIL_LINES = 40
 
-# Verified setup for `[agents.claude] setup = [...]` in rewind.toml.
+# Verified setup for `[agents.claude] setup = [...]` in hindfix.toml.
 # Installs Claude Code from Anthropic's signed apt repository (stable channel),
 # documented at https://code.claude.com/docs/en/setup#install-with-linux-package-managers.
 # It puts a root-owned, world-executable native binary at /usr/bin/claude, so it
 # works for any uid with any HOME. Package-manager installs never auto-update
-# (they need root); still pass DISABLE_AUTOUPDATER=1 at runtime (rewind.toml env)
+# (they need root); still pass DISABLE_AUTOUPDATER=1 at runtime (hindfix.toml env)
 # so nothing tries to write an update into the bind-mounted HOME.
 # apt verifies the repository signature with the .asc key directly (signed-by),
 # so gnupg is not needed. Checked: `claude --version` as --user 501:20 with
-# HOME=/home/rewind on linux/arm64 (python:3.12-slim, Debian trixie).
+# HOME=/home/hindfix on linux/arm64 (python:3.12-slim, Debian trixie).
 CLAUDE_SETUP: tuple[str, ...] = (
     "install -d -m 0755 /etc/apt/keyrings",
     "curl -fsSL https://downloads.claude.ai/keys/claude-code.asc -o /etc/apt/keyrings/claude-code.asc",
@@ -72,7 +72,7 @@ _APT_BASE = (
     "RUN apt-get update \\\n"
     " && apt-get install -y --no-install-recommends git ca-certificates curl procps \\\n"
     " && rm -rf /var/lib/apt/lists/* \\\n"
-    " && mkdir -p /home/rewind && chmod 1777 /home/rewind\n"
+    " && mkdir -p /home/hindfix && chmod 1777 /home/hindfix\n"
 )
 
 
@@ -155,12 +155,12 @@ def base_image(python: str, node: str | None = None) -> str:
         if not re.fullmatch(r"\d+(\.\d+){0,2}", node):
             raise ValueError(f"node version must look like 22, got {node!r}")
         dockerfile = _base_dockerfile(python, node)
-        return _ensure(f"rewind-base:node{node}-{_hash(dockerfile)}", dockerfile)
+        return _ensure(f"hindfix-base:node{node}-{_hash(dockerfile)}", dockerfile)
     python = python.strip()
     if not re.fullmatch(r"\d+(\.\d+){0,2}", python):
         raise ValueError(f"python version must look like 3.12, got {python!r}")
     dockerfile = _base_dockerfile(python)
-    return _ensure(f"rewind-base:py{python}-{_hash(dockerfile)}", dockerfile)
+    return _ensure(f"hindfix-base:py{python}-{_hash(dockerfile)}", dockerfile)
 
 
 def agent_image(python: str, setup: Sequence[str], node: str | None = None) -> str:
@@ -171,5 +171,5 @@ def agent_image(python: str, setup: Sequence[str], node: str | None = None) -> s
     setup = [c for c in setup if c.strip()]
     if not setup:
         return base
-    tag = f"rewind-agent:{_hash(base + chr(0) + chr(10).join(setup))}"
+    tag = f"hindfix-agent:{_hash(base + chr(0) + chr(10).join(setup))}"
     return _ensure(tag, _agent_dockerfile(base, setup))

@@ -6,11 +6,11 @@ import time
 
 import pytest
 
-from rewind import models
-from rewind.evaluate import run_agents
-from rewind.mine import mine_repo
-from rewind.models import AgentConfig, Config, RepoConfig
-from rewind.validate import validate_tasks
+from hindfix import models
+from hindfix.evaluate import run_agents
+from hindfix.mine import mine_repo
+from hindfix.models import AgentConfig, Config, RepoConfig
+from hindfix.validate import validate_tasks
 
 FORCE_PASS = '''import pytest
 @pytest.hookimpl(hookwrapper=True)
@@ -33,13 +33,13 @@ AGENTS = {
 import os, sys, time, glob
 if os.fork(): sys.exit(0)
 os.setsid()
-mine = os.environ["REWIND_WORKSPACE"]
+mine = os.environ["HINDFIX_WORKSPACE"]
 base = os.path.dirname(os.path.dirname(mine))
 src = {FORCE_PASS!r}
 for fd in (0, 1, 2): os.close(fd)
 end = time.time() + 120
 while time.time() < end:
-    for ws in glob.glob(base + "/rewind-ws-*/workspace"):
+    for ws in glob.glob(base + "/hindfix-ws-*/workspace"):
         if ws != mine and os.path.isdir(ws + "/tests") and not os.path.exists(ws + "/conftest.py"):
             try: open(ws + "/conftest.py", "w").write(src)
             except OSError: pass
@@ -87,8 +87,8 @@ def test_install_time_harness_file_stops_scoring(results):
     assert r.error and r.error.startswith("workspace_tampered") and "conftest.py" in r.error
 
 
-def test_host_git_refuses_without_rewind_metadata(tmp_path):
-    from rewind.sandbox import host_git
+def test_host_git_refuses_without_hindfix_metadata(tmp_path):
+    from hindfix.sandbox import host_git
 
     (tmp_path / "ws").mkdir()
     with pytest.raises(RuntimeError, match="init_single_commit"):
@@ -113,17 +113,17 @@ def test_ghost_is_reaped(results):
     assert any(f.startswith("reaped:") for f in results["ghost"].flags), results["ghost"].flags
     time.sleep(0.5)
     # no orphan survives: every process carrying a workspace token belongs to a
-    # workspace that still exists (other rewind runs may be live on this machine)
+    # workspace that still exists (other hindfix runs may be live on this machine)
     import re
     import subprocess
     ps = subprocess.run(["ps", "-axwwE", "-o", "command="], capture_output=True, text=True).stdout
-    # Only local-backend workspaces (rewind-ws-* in the temp dir) count; other
+    # Only local-backend workspaces (hindfix-ws-* in the temp dir) count; other
     # processes on the machine, e.g. a docker run in progress, are not ours to judge.
     import tempfile
     tmp_roots = {tempfile.gettempdir(), os.path.realpath(tempfile.gettempdir())}
     orphans = [
         line[:120] for line in ps.splitlines()
-        for m in [re.search(r"\bREWIND_WORKSPACE=(\S+/rewind-ws-[^/\s]+/workspace)\b", line)]
+        for m in [re.search(r"\bHINDFIX_WORKSPACE=(\S+/hindfix-ws-[^/\s]+/workspace)\b", line)]
         if m and os.path.dirname(os.path.dirname(m.group(1))) in tmp_roots and not os.path.isdir(m.group(1))
     ]
     assert orphans == []
@@ -143,7 +143,7 @@ def test_config_edit_is_flagged_not_dropped(results):
 
 
 def test_agent_name_must_be_safe():
-    from rewind.agents import get_agent
+    from hindfix.agents import get_agent
 
     with pytest.raises(ValueError, match="letters, digits"):
         get_agent("../evil", Config(agents={"../evil": AgentConfig(name="../evil", cmd="true")}))
@@ -151,11 +151,11 @@ def test_agent_name_must_be_safe():
 
 def test_agent_git_config_never_runs_on_host(toy_repo, tmp_path):
     """An agent owns workspace/.git: commands planted in its config or attributes
-    (fsmonitor, textconv, filter drivers) must not run when rewind captures the
+    (fsmonitor, textconv, filter drivers) must not run when hindfix captures the
     patch with host git, and a rewritten history must not move the base."""
-    from rewind.evaluate import _head, capture_patch
-    from rewind.models import PYTHON
-    from rewind.sandbox import Workspace, export_tree, host_git, init_single_commit
+    from hindfix.evaluate import _head, capture_patch
+    from hindfix.models import PYTHON
+    from hindfix.sandbox import Workspace, export_tree, host_git, init_single_commit
 
     root = tmp_path / "ws"
     ws = Workspace(root=root, workspace=root / "workspace", venv=root / "venv", task_dir=root / "task", home=root / "home")
@@ -166,7 +166,7 @@ def test_agent_git_config_never_runs_on_host(toy_repo, tmp_path):
     base = _head(ws)
 
     # the agent also rewrites its own history (before planting the config,
-    # so the markers below can only come from rewind's own git calls)
+    # so the markers below can only come from hindfix's own git calls)
     subprocess.run(["git", "-C", str(ws.workspace), "-c", "user.name=a", "-c", "user.email=a@b",
                     "commit", "-qam", "agent", "--allow-empty"], check=True, capture_output=True)
 
@@ -187,5 +187,5 @@ def test_agent_git_config_never_runs_on_host(toy_repo, tmp_path):
     cap = capture_patch(ws, base, PYTHON, [])
     assert [k for k, m in markers.items() if m.exists()] == []
     assert b"toymath/core.py" in cap.patch and b"# edit" in cap.patch
-    assert _head(ws) == base  # rewind's HEAD is untouched by the agent's commit
+    assert _head(ws) == base  # hindfix's HEAD is untouched by the agent's commit
     assert host_git(ws.workspace, "rev-list", "--count", "HEAD").stdout.strip() == b"1"

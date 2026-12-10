@@ -147,7 +147,7 @@ def run_side(sb: Sandbox, repo: Path, task: Task, side: str, cfg: RepoConfig, fi
 
 
 class Log:
-    """Writes each subprocess's output to .rewind/validation/<task>/<side>_<step>.log."""
+    """Writes each subprocess's output to .hindfix/validation/<task>/<side>_<step>.log."""
 
     def __init__(self, directory: Path, prefix: str = ""):
         self.directory = directory

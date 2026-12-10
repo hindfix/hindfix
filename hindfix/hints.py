@@ -1,6 +1,6 @@
 """Opt-in interface hints for tasks whose tests check names the statement never mentions.
 
-With `rewind run --hints` the prompt also lists:
+With `hindfix run --hints` the prompt also lists:
   - the hidden tests that will check the change (names only, never bodies), and
   - the code names those tests use that the reference fix added or changed:
     function and method signatures, classes, and module constants with their type.

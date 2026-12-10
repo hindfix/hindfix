@@ -8,12 +8,12 @@ from pathlib import Path
 
 import pytest
 
-from rewind import models
-from rewind.agents import parse_metrics
-from rewind.evaluate import run_agents
-from rewind.mine import mine_repo
-from rewind.models import AgentConfig, Config, RepoConfig
-from rewind.validate import validate_tasks
+from hindfix import models
+from hindfix.agents import parse_metrics
+from hindfix.evaluate import run_agents
+from hindfix.mine import mine_repo
+from hindfix.models import AgentConfig, Config, RepoConfig
+from hindfix.validate import validate_tasks
 
 FAKE = Path(__file__).with_name("fake_agent.py")
 
@@ -59,7 +59,7 @@ def test_oracle_100_noop_0(validated):
 
 
 def test_shell_agent_end_to_end(validated, monkeypatch):
-    monkeypatch.setenv("REWIND_TEST_SECRET", "x")
+    monkeypatch.setenv("HINDFIX_TEST_SECRET", "x")
     run_dir = run_agents(["fake-fix"], config=config(**{"fake-fix": fake("fix")}))
     r = results_by_agent(run_dir)["fake-fix"]
     log = (run_dir / r.log_path).read_text()
@@ -76,8 +76,8 @@ def test_shell_agent_end_to_end(validated, monkeypatch):
 
 
 def test_env_passthrough_named_only(validated, monkeypatch):
-    monkeypatch.setenv("REWIND_TEST_SECRET", "x")
-    agent = fake("fix", env=["REWIND_TEST_SECRET"])
+    monkeypatch.setenv("HINDFIX_TEST_SECRET", "x")
+    agent = fake("fix", env=["HINDFIX_TEST_SECRET"])
     run_dir = run_agents(["fake-fix"], config=config(**{"fake-fix": agent}))
     assert "SECRET_VISIBLE=True" in (run_dir / results_by_agent(run_dir)["fake-fix"].log_path).read_text()
 

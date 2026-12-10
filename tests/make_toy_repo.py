@@ -1,4 +1,4 @@
-"""Script a tiny pure-Python git repo used as a fixture for rewind's tests.
+"""Script a tiny pure-Python git repo used as a fixture for hindfix's tests.
 
 Usage: python tests/make_toy_repo.py <dest>
 

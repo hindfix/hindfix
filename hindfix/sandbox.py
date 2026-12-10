@@ -66,7 +66,7 @@ class Workspace:
     venv: Path
     task_dir: Path
     home: Path
-    # Random per-workspace token, exported to every process as REWIND_WS_TOKEN
+    # Random per-workspace token, exported to every process as HINDFIX_WS_TOKEN
     # so processes that escaped their group can still be found and reaped.
     token: str = ""
     # The workspace path as the agent sees it (a container path under Docker).
@@ -136,7 +136,7 @@ class Sandbox(abc.ABC):
         - PIP_CACHE_DIR = the shared pip cache
         - PIP_DISABLE_PIP_VERSION_CHECK=1, PYTHONDONTWRITEBYTECODE=1,
           LANG/LC_ALL=C.UTF-8 if not given
-        - REWIND_WORKSPACE = ws.workspace, REWIND_PROMPT_FILE = ws.prompt_file
+        - HINDFIX_WORKSPACE = ws.workspace, HINDFIX_PROMPT_FILE = ws.prompt_file
         - each name in `passthrough` copied from os.environ if set
         - `extra` applied last
         Nothing else from os.environ."""
@@ -273,14 +273,14 @@ def _isolated_git_env() -> dict[str, str]:
 def init_single_commit(dest: Path) -> None:
     """`git init` in dest, write .git/info/exclude (__pycache__/, *.pyc,
     *.egg-info/, .pytest_cache/, build/, dist/), add everything and make
-    exactly one commit with a fixed neutral identity ("rewind
-    <rewind@localhost>") and message "base". No remotes, no tags."""
+    exactly one commit with a fixed neutral identity ("hindfix
+    <hindfix@localhost>") and message "base". No remotes, no tags."""
     dest = Path(dest)
     env = _isolated_git_env()
     base = [
         "git",
-        "-c", "user.name=rewind",
-        "-c", "user.email=rewind@localhost",
+        "-c", "user.name=hindfix",
+        "-c", "user.email=hindfix@localhost",
         "-c", "commit.gpgsign=false",
         "-c", "tag.gpgsign=false",
         "-c", "init.defaultBranch=main",
@@ -304,7 +304,7 @@ def init_single_commit(dest: Path) -> None:
     (info / "exclude").write_text("\n".join(_EXCLUDES) + "\n")
     g("add", "-A")
     g("commit", "-q", "--no-verify", "--allow-empty", "-m", "base")
-    # rewind's own copy of the repo metadata, beside (not inside) the workspace.
+    # hindfix's own copy of the repo metadata, beside (not inside) the workspace.
     # Host-side git uses it, so nothing an agent writes into workspace/.git
     # (config with fsmonitor/filter/textconv commands, a rewritten history)
     # is ever read on the host.
@@ -316,7 +316,7 @@ def init_single_commit(dest: Path) -> None:
 
 def host_dir(ws: Workspace) -> Path:
     """A directory in the workspace root that is never mounted into a
-    container: for files only rewind may write (the captured patch)."""
+    container: for files only hindfix may write (the captured patch)."""
     d = ws.root / ".host"
     d.mkdir(exist_ok=True)
     return d
@@ -354,7 +354,7 @@ def read_untrusted(path: Path, max_bytes: int = 64 * 1024 * 1024) -> bytes | Non
 
 
 def trusted_git_dir(dest: Path) -> Path:
-    """Where rewind keeps its copy of dest/.git: dest's sibling, never mounted
+    """Where hindfix keeps its copy of dest/.git: dest's sibling, never mounted
     into a container."""
     dest = Path(dest)
     return dest.parent / f".{dest.name}.git"
@@ -368,33 +368,33 @@ def host_git(dest: Path, *args: str, timeout: float = 300) -> subprocess.Complet
     trusted = trusted_git_dir(dest)
     if not trusted.is_dir():
         # never fall back to dest/.git: code in the workspace can write it
-        raise RuntimeError(f"no rewind git metadata for {dest}: call init_single_commit first")
+        raise RuntimeError(f"no hindfix git metadata for {dest}: call init_single_commit first")
     where = ["-C", str(dest), "--git-dir", str(trusted), "--work-tree", str(dest)]
     return subprocess.run(
         [exe, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
          "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
          "-c", "maintenance.auto=false", "-c", "gc.auto=0",
-         "-c", "user.name=rewind", "-c", "user.email=rewind@localhost", *where, *args],
+         "-c", "user.name=hindfix", "-c", "user.email=hindfix@localhost", *where, *args],
         env=_isolated_git_env(), capture_output=True, timeout=timeout,
     )
 
 
-def _rewind_started_pids() -> set[int]:
-    """Pids of processes started through a rewind sandbox (they carry a
-    REWIND_WS_TOKEN in their environment)."""
+def _hindfix_started_pids() -> set[int]:
+    """Pids of processes started through a hindfix sandbox (they carry a
+    HINDFIX_WS_TOKEN in their environment)."""
     flags = ["-axwwE"] if sys.platform == "darwin" else ["axeww"]
     pids: set[int] = set()
     with contextlib.suppress(OSError, subprocess.SubprocessError):
         ps = subprocess.run(["ps", *flags, "-o", "pid=,command="], capture_output=True,
                             text=True, errors="replace", timeout=30)
         for line in ps.stdout.splitlines():
-            if "REWIND_WS_TOKEN=" in line:
+            if "HINDFIX_WS_TOKEN=" in line:
                 with contextlib.suppress(ValueError, IndexError):
                     pids.add(int(line.split(None, 1)[0]))
     return pids
 
 
-def reap_workspace(ws: Workspace, only_rewind_started: bool = False) -> list[int]:
+def reap_workspace(ws: Workspace, only_hindfix_started: bool = False) -> list[int]:
     """Kill every process that still belongs to `ws`: carries its token in
     its environment, or has a file or cwd under ws.root. Catches processes
     that left their process group (setsid, double fork). A process that both
@@ -407,7 +407,7 @@ def reap_workspace(ws: Workspace, only_rewind_started: bool = False) -> list[int
             ps = subprocess.run(["ps", *flags, "-o", "pid=,command="], capture_output=True,
                                 text=True, errors="replace", timeout=30)
             for line in ps.stdout.splitlines():
-                if f"REWIND_WS_TOKEN={ws.token}" in line:
+                if f"HINDFIX_WS_TOKEN={ws.token}" in line:
                     with contextlib.suppress(ValueError):
                         pids.add(int(line.split(None, 1)[0]))
     lsof = shutil.which("lsof") or "/usr/sbin/lsof"
@@ -416,10 +416,10 @@ def reap_workspace(ws: Workspace, only_rewind_started: bool = False) -> list[int
             out = subprocess.run([lsof, "-t", "+D", str(ws.root)], capture_output=True,
                                  text=True, timeout=60)
             pids.update(int(p) for p in out.stdout.split() if p.isdigit())
-    if only_rewind_started:
+    if only_hindfix_started:
         # e.g. the stale sweep: a terminal or editor the user left open in the
         # folder is not ours to kill
-        pids &= _rewind_started_pids()
+        pids &= _hindfix_started_pids()
     pids.discard(os.getpid())
     for pid in pids:
         with contextlib.suppress(ProcessLookupError, PermissionError):
@@ -427,7 +427,7 @@ def reap_workspace(ws: Workspace, only_rewind_started: bool = False) -> list[int
     return sorted(pids)
 
 
-OWNER_FILE = ".rewind-owner"  # pid of the rewind process that created the workspace
+OWNER_FILE = ".hindfix-owner"  # pid of the hindfix process that created the workspace
 
 
 def _alive(pid: int) -> bool:
@@ -441,12 +441,12 @@ def _alive(pid: int) -> bool:
 
 
 def sweep_stale_workspaces(max_age_s: float = 3600) -> list[Path]:
-    """Delete workspaces left behind by a rewind process that was killed
+    """Delete workspaces left behind by a hindfix process that was killed
     (SIGKILL, closed terminal). A workspace is stale when its owner pid is
     dead, or it has no owner file and is older than max_age_s. Workspaces of
-    live rewind processes are never touched."""
+    live hindfix processes are never touched."""
     removed = []
-    roots = [*Path(tempfile.gettempdir()).glob("rewind-ws-*"), *_docker_ws_base(create=False).glob("rewind-ws-*")]
+    roots = [*Path(tempfile.gettempdir()).glob("hindfix-ws-*"), *_docker_ws_base(create=False).glob("hindfix-ws-*")]
     for root in roots:
         owner = root / OWNER_FILE
         try:
@@ -458,7 +458,7 @@ def sweep_stale_workspaces(max_age_s: float = 3600) -> list[Path]:
             continue
         if stale:
             reap_workspace(Workspace(root, root / "workspace", root / "venv", root / "task", root / "home"),
-                           only_rewind_started=True)
+                           only_hindfix_started=True)
             _force_rmtree(root)
             removed.append(root)
     return removed
@@ -467,7 +467,7 @@ def sweep_stale_workspaces(max_age_s: float = 3600) -> list[Path]:
 def _docker_ws_base(create: bool = True) -> Path:
     """Docker workspace roots live under the home directory: Colima and Docker
     Desktop share only that with the VM (not /tmp or /var/folders)."""
-    base = Path(os.environ.get("REWIND_DOCKER_WS") or Path.home() / ".cache" / "rewind" / "ws")
+    base = Path(os.environ.get("HINDFIX_DOCKER_WS") or Path.home() / ".cache" / "hindfix" / "ws")
     if create:
         base.mkdir(parents=True, exist_ok=True)
     return base
@@ -478,7 +478,7 @@ CONTAINER_PATHS = {
     "workspace": "/workspace",
     "task": "/task",
     "venv": "/venv",
-    "home": "/home/rewind",
+    "home": "/home/hindfix",
     "tmp": "/tmp",
 }
 CONTAINER_PIP_CACHE = "/pip-cache"
@@ -490,7 +490,7 @@ class DockerSandbox(Sandbox):
     overlays, patch capture); every command runs inside one container per
     workspace, as the host uid, with only the workspace pieces and the pip
     cache mounted. The agent sees /workspace, /task/prompt.txt, /venv and
-    HOME=/home/rewind: nothing of the host, .rewind/ included.
+    HOME=/home/hindfix: nothing of the host, .hindfix/ included.
 
     Agent `setup` commands are baked into the image (bakes_setup), so they
     run once per setup list, as root, at build time."""
@@ -514,9 +514,9 @@ class DockerSandbox(Sandbox):
         sweep_stale_workspaces()
 
     def _sweep_containers(self) -> None:
-        """Remove containers whose rewind process died without cleaning up."""
-        r = self._docker("ps", "-a", "--filter", "label=rewind.owner",
-                         "--format", '{{.ID}}\t{{.Label "rewind.owner"}}\t{{.Label "rewind.host"}}',
+        """Remove containers whose hindfix process died without cleaning up."""
+        r = self._docker("ps", "-a", "--filter", "label=hindfix.owner",
+                         "--format", '{{.ID}}\t{{.Label "hindfix.owner"}}\t{{.Label "hindfix.host"}}',
                          timeout=30, check=False)
         here = socket.gethostname()
         for line in r.stdout.splitlines():
@@ -548,7 +548,7 @@ class DockerSandbox(Sandbox):
         """Signal every process the host uid owns in the container (all but the
         root keepalive). Delivering it needs a new process in the container; if
         that can't start (e.g. the container is at its pids limit), the
-        container is paused instead, so nothing in it runs while rewind
+        container is paused instead, so nothing in it runs while hindfix
         captures the patch. Returns False when it had to pause."""
         if not self._container or self._paused:
             return not self._paused
@@ -585,9 +585,9 @@ class DockerSandbox(Sandbox):
     ) -> RunResult:
         start = time.monotonic()
         if not self._container:
-            return RunResult(cmd, 127, "", "rewind: no container: run() needs an open workspace", 0.0, False)
+            return RunResult(cmd, 127, "", "hindfix: no container: run() needs an open workspace", 0.0, False)
         if self._paused:
-            return RunResult(cmd, 125, "", "rewind: container is paused (its processes could not be "
+            return RunResult(cmd, 125, "", "hindfix: container is paused (its processes could not be "
                              "stopped), no further commands run in this workspace", 0.0, False)
         env = {k: self.to_container(v) for k, v in (env or {}).items()}
         # Values travel through the docker client's own environment (`-e NAME`),
@@ -607,7 +607,7 @@ class DockerSandbox(Sandbox):
             proc = subprocess.Popen(args, env={**client, **by_name}, stdin=subprocess.DEVNULL,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         except OSError as e:
-            return RunResult(cmd, 127, "", f"rewind: failed to start docker exec: {e}", time.monotonic() - start, False)
+            return RunResult(cmd, 127, "", f"hindfix: failed to start docker exec: {e}", time.monotonic() - start, False)
         out, err = _TailBuffer(proc.stdout), _TailBuffer(proc.stderr)
         timed_out = False
         try:
@@ -668,7 +668,7 @@ class DockerSandbox(Sandbox):
         self._active = True
         root: Path | None = None
         try:
-            root = Path(tempfile.mkdtemp(prefix="rewind-ws-", dir=_docker_ws_base())).resolve()
+            root = Path(tempfile.mkdtemp(prefix="hindfix-ws-", dir=_docker_ws_base())).resolve()
             ws = Workspace(root=root, workspace=root / "workspace", venv=root / "venv", task_dir=root / "task",
                            home=root / "home", token=secrets.token_hex(16),
                            agent_workspace=CONTAINER_PATHS["workspace"])
@@ -687,14 +687,14 @@ class DockerSandbox(Sandbox):
                 [(str(root / name), cpath) for name, cpath in CONTAINER_PATHS.items()]
                 + [(str(pip_cache), CONTAINER_PIP_CACHE)],
                 key=lambda m: -len(m[0]))
-            name = f"rewind-{ws.token[:12]}"
+            name = f"hindfix-{ws.token[:12]}"
             # PID 1 is tini (--init, reaps orphans) and the keepalive runs as root
             # with no capabilities; every command runs as the host uid via exec,
             # so `kill -1` from a command can reach everything but the keepalive.
-            args = ["run", "-d", "--rm", "--init", "--name", name, "--hostname", "rewind",
+            args = ["run", "-d", "--rm", "--init", "--name", name, "--hostname", "hindfix",
                     "--network", self.network,
-                    "--label", f"rewind.owner={os.getpid()}", "--label", f"rewind.host={socket.gethostname()}",
-                    "--label", f"rewind.root={root}",
+                    "--label", f"hindfix.owner={os.getpid()}", "--label", f"hindfix.host={socket.gethostname()}",
+                    "--label", f"hindfix.root={root}",
                     "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                     # only the mounted workspace pieces are writable
                     "--read-only", "--tmpfs", "/run", "--tmpfs", "/var/tmp"]
@@ -749,17 +749,17 @@ class DockerSandbox(Sandbox):
             "PATH": ":".join(CONTAINER_PATH),
             "VIRTUAL_ENV": str(ws.venv),
             "HOME": str(ws.home),
-            "USER": "rewind",
-            "LOGNAME": "rewind",
+            "USER": "hindfix",
+            "LOGNAME": "hindfix",
             "PIP_CACHE_DIR": CONTAINER_PIP_CACHE,  # shared (trusted) or a private copy
             "PIP_DISABLE_PIP_VERSION_CHECK": "1",
             "PYTHONDONTWRITEBYTECODE": "1",
             "LANG": "C.UTF-8",
             "LC_ALL": "C.UTF-8",
-            "REWIND_WORKSPACE": str(ws.workspace),
-            "REWIND_PROMPT_FILE": str(ws.prompt_file),
+            "HINDFIX_WORKSPACE": str(ws.workspace),
+            "HINDFIX_PROMPT_FILE": str(ws.prompt_file),
             "TMPDIR": str(ws.root / "tmp"),
-            "REWIND_WS_TOKEN": ws.token,
+            "HINDFIX_WS_TOKEN": ws.token,
             # Colima/virtiofs shows mount points as root-owned, which trips git's
             # dubious-ownership check; the container holds nothing but the workspace
             "GIT_CONFIG_COUNT": "1",
@@ -775,7 +775,7 @@ class DockerSandbox(Sandbox):
 
 
 def default_sandbox(config=None) -> Sandbox:  # noqa: ANN001 - models.Config (no import cycle)
-    """The backend selected by rewind.toml [sandbox] backend: "local" (default) or "docker"."""
+    """The backend selected by hindfix.toml [sandbox] backend: "local" (default) or "docker"."""
     if config is None:
         from .models import load_config
 
@@ -838,7 +838,7 @@ def _force_rmtree(path: Path) -> None:
 
 
 def _pip_cache_dir() -> Path:
-    p = Path(os.environ.get("REWIND_PIP_CACHE") or Path.home() / ".cache" / "rewind" / "pip")
+    p = Path(os.environ.get("HINDFIX_PIP_CACHE") or Path.home() / ".cache" / "hindfix" / "pip")
     p.mkdir(parents=True, exist_ok=True)
     return p
 
@@ -881,7 +881,7 @@ class _TailBuffer:
             data = data[-self._cap:]
         out = data.decode("utf-8", errors="replace")
         if dropped:
-            out = f"[rewind: {dropped} earlier bytes of output truncated]\n" + out
+            out = f"[hindfix: {dropped} earlier bytes of output truncated]\n" + out
         return out
 
 
@@ -899,7 +899,7 @@ def _killpg(pgid: int, sig: int) -> None:
 class LocalSandbox(Sandbox):
     """No-container backend: temp dirs, per-workspace venv, scrubbed env, temp
     HOME, process-group kill on timeout. Shared pip cache at
-    ~/.cache/rewind/pip (override with REWIND_PIP_CACHE)."""
+    ~/.cache/hindfix/pip (override with HINDFIX_PIP_CACHE)."""
 
     def __init__(self) -> None:
         self._active = False
@@ -926,7 +926,7 @@ class LocalSandbox(Sandbox):
                 start_new_session=True,  # own process group => killpg reaches grandchildren
             )
         except OSError as e:  # e.g. cwd missing
-            return RunResult(cmd, 127, "", f"rewind: failed to start command: {e}",
+            return RunResult(cmd, 127, "", f"hindfix: failed to start command: {e}",
                              time.monotonic() - start, False)
         pgid = proc.pid  # session leader: pgid == pid
         out = _TailBuffer(proc.stdout)
@@ -978,7 +978,7 @@ class LocalSandbox(Sandbox):
         self._active = True
         root: Path | None = None
         try:
-            root = Path(tempfile.mkdtemp(prefix="rewind-ws-")).resolve()
+            root = Path(tempfile.mkdtemp(prefix="hindfix-ws-")).resolve()
             ws = Workspace(
                 root=root,
                 workspace=root / "workspace",
@@ -1011,7 +1011,7 @@ class LocalSandbox(Sandbox):
             exe = shutil.which(name)
         cmd = f"{shlex.quote(exe or name)} -m venv {shlex.quote(str(ws.venv))}"
         if exe is None:
-            return RunResult(cmd, 127, "", f"rewind: python interpreter {name!r} not found "
+            return RunResult(cmd, 127, "", f"hindfix: python interpreter {name!r} not found "
                              f"(from python = {python!r})", 0.0, False)
         env = {
             "PATH": ":".join(SYSTEM_PATH),
@@ -1052,11 +1052,11 @@ class LocalSandbox(Sandbox):
             "PYTHONDONTWRITEBYTECODE": "1",
             "LANG": "C.UTF-8",
             "LC_ALL": "C.UTF-8",
-            "REWIND_WORKSPACE": str(ws.workspace),
-            "REWIND_PROMPT_FILE": str(ws.prompt_file),
+            "HINDFIX_WORKSPACE": str(ws.workspace),
+            "HINDFIX_PROMPT_FILE": str(ws.prompt_file),
             # temp files stay inside the workspace root and are deleted with it
             "TMPDIR": str(ws.root / "tmp"),
-            "REWIND_WS_TOKEN": ws.token,
+            "HINDFIX_WS_TOKEN": ws.token,
         }
         for name in passthrough:
             if name in os.environ:

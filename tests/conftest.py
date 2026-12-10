@@ -19,7 +19,7 @@ def toy_repo(toy) -> Path:
 
 @pytest.fixture
 def workdir(tmp_path: Path, monkeypatch) -> Path:
-    """Separate cwd so .rewind/ state lands outside the toy repo."""
+    """Separate cwd so .hindfix/ state lands outside the toy repo."""
     d = tmp_path / "work"
     d.mkdir()
     monkeypatch.chdir(d)
