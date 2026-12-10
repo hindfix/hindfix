@@ -70,6 +70,8 @@ class LanguageProfile:
     # Never taken from a model patch, and not part of the install-time
     # integrity check: dependencies ship their own test files.
     dependency_dirs: tuple[str, ...] = ()
+    # How the agent prompt names the language ("You are in a <display> repository")
+    display: str = ""
 
     def is_dependency_path(self, path: str) -> bool:
         return any(p in self.dependency_dirs for p in Path(path).parts)
@@ -104,6 +106,7 @@ class LanguageProfile:
 
 PYTHON = LanguageProfile(
     name="python",
+    display="Python",
     source_exts=(".py",),
     test_dirs=("tests", "test"),
     test_globs=("test_*.py", "*_test.py"),
@@ -119,6 +122,7 @@ PYTHON = LanguageProfile(
 # Defined so the shape is proven; not exercised end to end yet.
 JAVASCRIPT = LanguageProfile(
     name="javascript",
+    display="JavaScript/TypeScript",
     source_exts=(".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"),
     test_dirs=("test", "tests", "__tests__"),
     test_globs=("*.test.*", "*.spec.*"),

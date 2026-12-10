@@ -82,3 +82,16 @@ def test_dependency_dirs_are_outside_the_tamper_check(tmp_path):
     (ws / "test").mkdir()
     (ws / "test/planted.test.ts").write_text("x")  # a real tamper is still caught
     assert changed_protected_files(SimpleNamespace(workspace=ws), JAVASCRIPT, []) == ["test/planted.test.ts"]
+
+
+def test_prompt_names_the_repo_language(tmp_path):
+    from types import SimpleNamespace
+    from hindfix.agents import render_prompt
+    from hindfix.models import JAVASCRIPT, PYTHON
+    task = SimpleNamespace(statement="fix: query strings lose their plus signs")
+    ws = SimpleNamespace(agent_path="/workspace")
+    js = render_prompt(task, ws, JAVASCRIPT)
+    assert js.startswith("You are in a JavaScript/TypeScript repository at /workspace.")
+    assert "Python" not in js
+    assert render_prompt(task, ws, PYTHON).startswith("You are in a Python repository at /workspace.")
+    assert render_prompt(task, ws).startswith("You are in a Python repository")  # default unchanged

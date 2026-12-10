@@ -143,7 +143,7 @@ def run_agent_phase(
         if hints:
             prompt = render_hints_prompt(task, ws.agent_path, build_hints(task, repo, cfg.profile))
         else:
-            prompt = render_prompt(task, ws)
+            prompt = render_prompt(task, ws, cfg.profile)
         write_fresh(ws.prompt_file, prompt.encode())
         outcome = agent.act(sb, ws, task)
         reaped = sb.reap(ws)  # nothing may keep running past the agent phase

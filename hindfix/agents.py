@@ -12,10 +12,10 @@ import shlex
 from dataclasses import dataclass, field
 from typing import Any
 
-from .models import AgentConfig, Config, Task, clean_statement
+from .models import PYTHON, AgentConfig, Config, LanguageProfile, Task, clean_statement
 from .sandbox import RunResult, Sandbox, Workspace, write_fresh
 
-PROMPT_TEMPLATE = """You are in a Python repository at {workspace}. A bug has been reported:
+PROMPT_TEMPLATE = """You are in a {language} repository at {workspace}. A bug has been reported:
 ---
 {statement}
 ---
@@ -23,8 +23,9 @@ Fix the bug by editing the source code. Do not edit or add tests. Do not
 commit. Stop when the fix is complete."""
 
 
-def render_prompt(task: Task, ws: Workspace) -> str:
-    return PROMPT_TEMPLATE.format(workspace=ws.agent_path, statement=clean_statement(task.statement))
+def render_prompt(task: Task, ws: Workspace, profile: LanguageProfile = PYTHON) -> str:
+    return PROMPT_TEMPLATE.format(language=profile.display or profile.name, workspace=ws.agent_path,
+                                  statement=clean_statement(task.statement))
 
 
 @dataclass
