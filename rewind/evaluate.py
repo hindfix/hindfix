@@ -201,7 +201,11 @@ def new_run_id() -> str:
 
 
 def run_agents(
-    agent_names: list[str], limit: int = 10, config: Config | None = None, sb: Sandbox | None = None
+    agent_names: list[str],
+    limit: int = 10,
+    config: Config | None = None,
+    sb: Sandbox | None = None,
+    task_ids: list[str] | None = None,
 ) -> Path:
     """Run each agent on up to `limit` valid tasks (newest first). Results are
     appended to results.jsonl as they finish, so a stopped run keeps its progress."""
@@ -209,7 +213,14 @@ def run_agents(
     agents = [get_agent(n, config) for n in agent_names]  # fail fast on unknown names
     sb = sb or default_sandbox()
     repo = Path(models.RepoMeta.load().path)
-    tasks = models.load_tasks(models.STATUS_VALID)[:limit]
+    valid = models.load_tasks(models.STATUS_VALID)
+    if task_ids:
+        unknown = set(task_ids) - {t.task_id for t in valid}
+        if unknown:
+            raise ValueError(f"not valid tasks: {', '.join(sorted(unknown))}")
+        tasks = [t for t in valid if t.task_id in set(task_ids)]
+    else:
+        tasks = valid[:limit]
     if not tasks:
         raise RuntimeError("no valid tasks: run `rewind validate` first")
     run_id = new_run_id()

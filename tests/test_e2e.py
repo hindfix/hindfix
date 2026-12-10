@@ -113,3 +113,10 @@ def test_parse_metrics_prefers_model_usage():
     m = parse_metrics(out)
     assert m["tokens"] == 175 and m["turns"] == 4 and m["cost_usd"] == 0.2
     assert m["models"] == ["claude-haiku-5-5", "claude-sonnet-5-5"]
+
+
+def test_run_selected_tasks_only(validated):
+    run_dir = run_agents(["noop"], config=config(), task_ids=[validated.task_id])
+    assert [r.task_id for r in models.load_results(run_dir)] == [validated.task_id]
+    with pytest.raises(ValueError, match="not valid tasks"):
+        run_agents(["noop"], config=config(), task_ids=["nope__123"])
