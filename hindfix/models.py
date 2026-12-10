@@ -40,6 +40,8 @@ def validation_logs_dir() -> Path:
     return STATE_DIR / "validation"
 
 
+from .netproxy import DEFAULT_ALLOW_HOSTS  # noqa: E402 - shared with the sandbox
+
 # ---------------------------------------------------------------- language profiles
 #
 # Everything language-specific lives in a LanguageProfile. The pipeline asks
@@ -361,7 +363,10 @@ class SandboxConfig:
     The rest applies to docker only."""
 
     backend: str = "local"
-    network: str = "bridge"  # "none" cuts the network (agents that call an API need it)
+    # "allowlist": no route out except HTTPS to allow_hosts, through a proxy.
+    # "bridge": open network. "none": no network at all.
+    network: str = "allowlist"
+    allow_hosts: list[str] = field(default_factory=lambda: list(DEFAULT_ALLOW_HOSTS))
     memory: str = "3g"
     cpus: float = 2.0
     pids_limit: int = 2048

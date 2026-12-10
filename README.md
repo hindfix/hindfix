@@ -163,11 +163,19 @@ config are kept but flagged in the report.
   container never sees. Host code never reads or writes through a link in the
   workspace, and never runs the workspace's git configuration.
 - Agent install steps are baked into a cached image once per setup list.
-  Workspaces live under `~/.cache/hindfix/ws`, because Colima only shares your
-  home folder with its VM.
-- **Open network.** Agents need it to call their APIs, so an agent could
-  download a public repo's later history, fix included. Set
-  `network = "none"` for agents that work offline.
+  Workspaces live under `~/.cache/hindfix/ws`: give Colima or Docker Desktop
+  that folder (it needs nothing else from your home folder).
+- **Network allowlist (default).** The agent's container sits on an internal
+  network with no route out and no DNS. Its only way out is a proxy that allows
+  HTTPS to `allow_hosts`: the Anthropic API and the Python and npm registries
+  by default. Plain HTTP, other hosts and raw IPs are refused, and each task
+  lists what was blocked. Add your agent's API host (e.g. `api.openai.com`)
+  to `[sandbox] allow_hosts`; `network = "bridge"` opens everything and
+  `network = "none"` cuts everything.
+- **What the allowlist doesn't stop.** An agent can still send your code to an
+  allowed host, and it can read the API token it is given: use a separate,
+  spend-capped key. Containers share the VM's kernel, so a kernel exploit could
+  escape the container (into the Colima VM, not macOS).
 - **Patch code runs inside the test process**, as it must. A patch could in
   principle tamper with test reporting; every patch is kept for inspection.
 </details>

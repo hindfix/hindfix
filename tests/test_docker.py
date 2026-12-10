@@ -263,3 +263,42 @@ def test_container_sweep_skips_other_hosts():
     finally:
         for name in names.values():
             subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+
+
+def test_allowlist_network_only_reaches_listed_hosts(sb):
+    """Default network = "allowlist": HTTPS to a listed host works through the
+    proxy; unlisted hosts, plain HTTP, direct connections and DNS do not."""
+    assert sb.network == "allowlist"
+    probe = r'''
+import socket, urllib.request, urllib.error
+def get(url):
+    try:
+        return urllib.request.urlopen(url, timeout=20).status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except Exception as e:
+        return type(e).__name__
+def direct():
+    try:
+        socket.create_connection(("1.1.1.1", 443), timeout=5).close(); return "open"
+    except OSError:
+        return "blocked"
+def dns():
+    try:
+        socket.getaddrinfo("example.com", 443); return "resolved"
+    except OSError:
+        return "failed"
+print(get("https://pypi.org/simple/pip/"), get("https://example.com/"), get("http://pypi.org/"), direct(), dns())
+'''
+    with sb.workspace() as ws:
+        (ws.root / "tmp" / "probe.py").write_text(probe)
+        r = sb.run("python3 " + str(ws.root / "tmp" / "probe.py"), cwd=ws.workspace, env=sb.env(ws), timeout=120)
+    assert r.exit_code == 0, r.stderr
+    allowed, unlisted, plain, direct, dns = r.stdout.split()
+    assert allowed == "200"
+    assert unlisted != "200" and plain != "200"
+    assert direct == "blocked"
+    assert dns == "failed"
+    # proxy and network are gone with the workspace
+    names = _docker_out("ps", "-a", "--format", "{{.Names}}") + _docker_out("network", "ls", "--format", "{{.Name}}")
+    assert f"hindfix-proxy-{ws.token[:12]}" not in names and f"hindfix-net-{ws.token[:12]}" not in names

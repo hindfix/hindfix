@@ -498,12 +498,20 @@ class DockerSandbox(Sandbox):
     bakes_setup = True
     name = "docker"
 
-    def __init__(self, python: str = "3.12", network: str = "bridge", memory: str | None = "3g",
-                 cpus: float | None = 2.0, pids_limit: int | None = 2048, node: str | None = None) -> None:
+    def __init__(self, python: str = "3.12", network: str = "allowlist", memory: str | None = "3g",
+                 cpus: float | None = 2.0, pids_limit: int | None = 2048, node: str | None = None,
+                 allow_hosts: Sequence[str] | None = None) -> None:
         self.docker = shutil.which("docker")
         if not self.docker:
             raise RuntimeError("sandbox backend is docker but the docker CLI is not on PATH")
         self.python, self.network = python, network
+        # network = "allowlist": the container gets no route out but an HTTPS proxy
+        # that lets through these hosts only (see netproxy.py)
+        from .netproxy import DEFAULT_ALLOW_HOSTS
+
+        self.allow_hosts = list(DEFAULT_ALLOW_HOSTS if allow_hosts is None else allow_hosts)
+        self._proxy: str | None = None
+        self._net: str | None = None
         self.node = node  # set for JavaScript repos: the image is node:<node>-slim based
         self.memory, self.cpus, self.pids_limit = memory, cpus, pids_limit
         self._active = False
@@ -527,6 +535,59 @@ class DockerSandbox(Sandbox):
                 continue
             if owner.strip().isdigit() and not _alive(int(owner)):
                 self._docker("rm", "-f", cid, timeout=60, check=False)
+        # then their allowlist networks (a network can't go while a container uses it)
+        r = self._docker("network", "ls", "--filter", "label=hindfix.owner",
+                         "--format", '{{.ID}}\t{{.Label "hindfix.owner"}}\t{{.Label "hindfix.host"}}',
+                         timeout=30, check=False)
+        for line in r.stdout.splitlines():
+            nid, owner, host = (line.split("\t") + ["", ""])[:3]
+            if host.strip() == here and owner.strip().isdigit() and not _alive(int(owner)):
+                self._docker("network", "rm", nid, timeout=60, check=False)
+
+    def _start_proxy(self, token: str, labels: list[str]) -> str:
+        """network = "allowlist": an internal network plus a proxy container on it
+        and on the default bridge. Returns the proxy URL for the agent container."""
+        from .images import base_image
+
+        image = base_image(self.python)  # the proxy only needs python3
+        self._net = f"hindfix-net-{token[:12]}"
+        self._docker("network", "create", "--internal", *labels, self._net, timeout=60)
+        name = f"hindfix-proxy-{token[:12]}"
+        code = (Path(__file__).parent / "netproxy.py").read_text()
+        self._docker("run", "-d", "--rm", "--name", name, *labels, "--network", "bridge",
+                     "--user", "65534:65534", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                     "--read-only", "--memory", "256m", "--pids-limit", "256",
+                     "-e", "HINDFIX_ALLOW_HOSTS=" + ",".join(self.allow_hosts),
+                     "--entrypoint", "python3", image, "-c", code, timeout=120)
+        self._proxy = name
+        self._docker("network", "connect", self._net, name, timeout=60)
+        ip = self._docker("inspect", "-f", '{{(index .NetworkSettings.Networks "%s").IPAddress}}' % self._net,
+                          name, timeout=30).stdout.strip()
+        if not ip:
+            raise RuntimeError("allowlist proxy has no address on its network")
+        deadline = time.monotonic() + 20  # wait until it listens
+        while "READY" not in self._docker("logs", name, timeout=20, check=False).stdout:
+            if time.monotonic() > deadline:
+                raise RuntimeError("allowlist proxy did not start: " + self._docker("logs", name, check=False).stderr[-500:])
+            time.sleep(0.2)
+        return f"http://{ip}:3128"
+
+    def _stop_proxy(self) -> None:
+        if self._proxy:
+            with contextlib.suppress(Exception):
+                logs = self._docker("logs", self._proxy, timeout=30, check=False).stdout
+                denied = sorted({ln.split(" ", 1)[1] for ln in logs.splitlines() if ln.startswith("DENY ")})
+                if denied:
+                    print("hindfix: blocked network access to " + ", ".join(denied[:10])
+                          + ("" if len(denied) <= 10 else f" and {len(denied) - 10} more")
+                          + ' (add a host to [sandbox] allow_hosts if the agent needs it)', file=sys.stderr)
+            with contextlib.suppress(Exception):
+                self._docker("rm", "-f", self._proxy, timeout=60, check=False)
+            self._proxy = None
+        if self._net:
+            with contextlib.suppress(Exception):
+                self._docker("network", "rm", self._net, timeout=60, check=False)
+            self._net = None
 
     # ------------------------------------------------------------ docker CLI
 
@@ -691,9 +752,20 @@ class DockerSandbox(Sandbox):
             # PID 1 is tini (--init, reaps orphans) and the keepalive runs as root
             # with no capabilities; every command runs as the host uid via exec,
             # so `kill -1` from a command can reach everything but the keepalive.
-            args = ["run", "-d", "--rm", "--init", "--name", name, "--hostname", "hindfix",
-                    "--network", self.network,
-                    "--label", f"hindfix.owner={os.getpid()}", "--label", f"hindfix.host={socket.gethostname()}",
+            labels = ["--label", f"hindfix.owner={os.getpid()}", "--label", f"hindfix.host={socket.gethostname()}"]
+            if self.network == "allowlist":
+                proxy = self._start_proxy(ws.token, labels)
+                # no route out, no DNS: the proxy resolves names, the agent can't
+                net = ["--network", self._net, "--dns", "127.0.0.1"]
+                for k in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"):
+                    net += ["-e", f"{k}={proxy}"]
+                net += ["-e", "NO_PROXY=", "-e", "no_proxy=",
+                        # Node's built-in fetch (corepack, some CLIs) ignores the
+                        # variables above unless told to (Node >= 22.21)
+                        "-e", "NODE_USE_ENV_PROXY=1"]
+            else:
+                net = ["--network", self.network]
+            args = ["run", "-d", "--rm", "--init", "--name", name, "--hostname", "hindfix", *net, *labels,
                     "--label", f"hindfix.root={root}",
                     "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                     # only the mounted workspace pieces are writable
@@ -714,6 +786,7 @@ class DockerSandbox(Sandbox):
             if self._container:
                 with contextlib.suppress(Exception):
                     self._docker("rm", "-f", self._container, timeout=60, check=False)
+            self._stop_proxy()
             self._container = None
             self._paused = False
             self._maps = []
@@ -783,8 +856,10 @@ def default_sandbox(config=None) -> Sandbox:  # noqa: ANN001 - models.Config (no
     sc = getattr(config, "sandbox", None)
     if sc is not None and sc.backend == "docker":
         node = config.repo.node if config.repo.profile.env_setup != "venv" else None
+        if sc.network not in ("allowlist", "bridge", "none"):
+            raise ValueError(f"unknown [sandbox] network {sc.network!r}: use allowlist, bridge or none")
         return DockerSandbox(python=config.repo.python, network=sc.network, memory=sc.memory,
-                             cpus=sc.cpus, pids_limit=sc.pids_limit, node=node)
+                             cpus=sc.cpus, pids_limit=sc.pids_limit, node=node, allow_hosts=sc.allow_hosts)
     if sc is not None and sc.backend not in ("local", ""):
         raise ValueError(f"unknown sandbox backend {sc.backend!r}: use local or docker")
     return LocalSandbox()

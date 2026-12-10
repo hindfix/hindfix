@@ -20,7 +20,11 @@ test_timeout_s = 600
 [sandbox]
 backend = "local"
 # docker only:
-network = "bridge"   # "none" cuts the network; API-calling agents need it
+# allowlist (default): no way out except HTTPS to allow_hosts, via a proxy.
+# bridge: open network. none: no network at all.
+network = "allowlist"
+# allow_hosts = ["api.anthropic.com", "pypi.org", "files.pythonhosted.org",
+#                "registry.npmjs.org", "registry.yarnpkg.com", "repo.yarnpkg.com"]
 memory = "3g"   # keep below the Docker VM's memory (Colima here: 4 GB)
 cpus = 2
 pids_limit = 2048
