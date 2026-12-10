@@ -411,7 +411,7 @@ class DockerSandbox(Sandbox):
     bakes_setup = True
     name = "docker"
 
-    def __init__(self, python: str = "3.12", network: str = "bridge", memory: str | None = "4g",
+    def __init__(self, python: str = "3.12", network: str = "bridge", memory: str | None = "3g",
                  cpus: float | None = 2.0, pids_limit: int | None = 2048) -> None:
         self.docker = shutil.which("docker")
         if not self.docker:

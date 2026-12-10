@@ -19,7 +19,7 @@ test_timeout_s = 600
 backend = "local"
 # docker only:
 network = "bridge"   # "none" cuts the network; API-calling agents need it
-memory = "4g"
+memory = "3g"   # keep below the Docker VM's memory (Colima here: 4 GB)
 cpus = 2
 pids_limit = 2048
 

@@ -124,6 +124,9 @@ class ShellAgent(Agent):
         out.cost_usd, out.tokens, out.turns = m.get("cost_usd"), m.get("tokens"), m.get("turns")
         if r.timed_out:
             out.error = None  # recorded as timed_out, not an error
+        elif r.exit_code == 127:
+            out.error = "agent command not found (exit 127)" + (
+                ": on the docker backend, install it with the agent's docker_setup" if sb.bakes_setup else "")
         elif r.exit_code != 0:
             out.error = f"agent exited {r.exit_code}"
         if m.get("is_error"):

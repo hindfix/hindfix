@@ -353,7 +353,7 @@ class SandboxConfig:
 
     backend: str = "local"
     network: str = "bridge"  # "none" cuts the network (agents that call an API need it)
-    memory: str = "4g"
+    memory: str = "3g"
     cpus: float = 2.0
     pids_limit: int = 2048
 
