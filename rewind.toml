@@ -1,10 +1,13 @@
 # rewind configuration. Read from the current directory.
 
 [repo]
-# Interpreter used to create each workspace venv: resolved as python<version> on PATH.
+# Language profile: test-file rules, env setup and default commands.
+# Known: python, javascript (javascript is defined but not yet tested end to end).
+language = "python"
+# Interpreter for each workspace venv (python only): resolved as python<version> on PATH.
 python = "3.12"
+# Leave install/test unset to use the profile's defaults. {junit} and {files} are filled in.
 install = "pip install -e . && pip install pytest"
-# {junit} and {files} are filled in by rewind.
 test = "python -m pytest -q -p no:cacheprovider --junitxml={junit} {files}"
 install_timeout_s = 600
 test_timeout_s = 600

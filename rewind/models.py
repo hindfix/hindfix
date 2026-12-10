@@ -5,6 +5,7 @@ rerun independently.
 """
 from __future__ import annotations
 
+import fnmatch
 import json
 import re
 import subprocess
@@ -39,27 +40,85 @@ def validation_logs_dir() -> Path:
     return STATE_DIR / "validation"
 
 
-# ---------------------------------------------------------------- test files
+# ---------------------------------------------------------------- language profiles
+#
+# Everything language-specific lives in a LanguageProfile. The pipeline asks
+# the profile which files are tests or source, how to set up the environment
+# and what the default install/test commands are. Scoring is language-neutral
+# (JUnit XML). Add a language by adding a profile to PROFILES.
 
-TEST_DIRS = ("tests", "test")
+
+@dataclass(frozen=True)
+class LanguageProfile:
+    name: str
+    source_exts: tuple[str, ...]  # a "source change" touches one of these
+    test_dirs: tuple[str, ...]  # any file under one of these dirs is a test file
+    test_globs: tuple[str, ...]  # fnmatch patterns on the file name
+    support_files: tuple[str, ...]  # test-side files that are not run directly
+    env_setup: str  # "venv" (python venv per workspace) or "none"
+    install: str  # default install command
+    test: str  # default test command; {junit} and {files} are filled in
+
+    def is_test_file(self, path: str) -> bool:
+        parts = Path(path).parts
+        if not parts:
+            return False
+        if any(p in self.test_dirs for p in parts[:-1]):
+            return True
+        name = parts[-1]
+        return name in self.support_files or any(fnmatch.fnmatch(name, g) for g in self.test_globs)
+
+    def is_source_file(self, path: str) -> bool:
+        return path.endswith(self.source_exts) and not self.is_test_file(path)
+
+    def is_runnable_test_file(self, path: str) -> bool:
+        """Test files we pass to the runner: source-language files that are
+        not support files (conftest.py, setup files)."""
+        return path.endswith(self.source_exts) and Path(path).name not in self.support_files
 
 
-def is_test_file(path: str) -> bool:
+PYTHON = LanguageProfile(
+    name="python",
+    source_exts=(".py",),
+    test_dirs=("tests", "test"),
+    test_globs=("test_*.py", "*_test.py"),
+    support_files=("conftest.py",),
+    env_setup="venv",
+    install="pip install -e . && pip install pytest",
+    test="python -m pytest -q -p no:cacheprovider --junitxml={junit} {files}",
+)
+
+# Defined so the shape is proven; not exercised end to end yet.
+JAVASCRIPT = LanguageProfile(
+    name="javascript",
+    source_exts=(".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"),
+    test_dirs=("test", "tests", "__tests__"),
+    test_globs=("*.test.*", "*.spec.*"),
+    support_files=("setupTests.js", "setupTests.ts", "vitest.setup.ts", "jest.setup.js"),
+    env_setup="none",
+    install="npm ci",
+    # needs jest-junit; for vitest use: npx vitest run --reporter=junit --outputFile={junit} {files}
+    test="JEST_JUNIT_OUTPUT_FILE={junit} npx jest --ci --reporters=default --reporters=jest-junit {files}",
+)
+
+PROFILES: dict[str, LanguageProfile] = {p.name: p for p in (PYTHON, JAVASCRIPT)}
+
+
+def get_profile(name: str) -> LanguageProfile:
+    try:
+        return PROFILES[name]
+    except KeyError:
+        raise ValueError(f"unknown language {name!r}; known: {', '.join(PROFILES)}") from None
+
+
+# Module-level shortcuts, Python by default (spec rules).
+def is_test_file(path: str, profile: LanguageProfile = PYTHON) -> bool:
     """Spec: under tests/ or test/, or named test_*.py, *_test.py, conftest.py."""
-    parts = Path(path).parts
-    if any(p in TEST_DIRS for p in parts[:-1]):
-        return True
-    name = parts[-1] if parts else ""
-    return (
-        (name.startswith("test_") and name.endswith(".py"))
-        or name.endswith("_test.py")
-        or name == "conftest.py"
-    )
+    return profile.is_test_file(path)
 
 
-def is_runnable_test_file(path: str) -> bool:
-    """Test files we pass to pytest: python files that are not conftest.py."""
-    return path.endswith(".py") and Path(path).name != "conftest.py"
+def is_runnable_test_file(path: str, profile: LanguageProfile = PYTHON) -> bool:
+    return profile.is_runnable_test_file(path)
 
 
 # ---------------------------------------------------------------- tasks
@@ -197,11 +256,21 @@ def load_results(run_dir: Path) -> list[Result]:
 
 @dataclass
 class RepoConfig:
-    python: str = "3.12"
-    install: str = "pip install -e . && pip install pytest"
-    test: str = "python -m pytest -q -p no:cacheprovider --junitxml={junit} {files}"
+    language: str = "python"
+    python: str = "3.12"  # interpreter for env_setup = "venv"
+    install: str = ""  # empty = the language profile's default
+    test: str = ""  # empty = the language profile's default
     install_timeout_s: int = 600
     test_timeout_s: int = 600
+
+    def __post_init__(self) -> None:
+        prof = get_profile(self.language)  # fails fast on an unknown language
+        self.install = self.install or prof.install
+        self.test = self.test or prof.test
+
+    @property
+    def profile(self) -> LanguageProfile:
+        return get_profile(self.language)
 
 
 @dataclass
