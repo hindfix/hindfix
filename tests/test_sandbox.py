@@ -1,0 +1,345 @@
+"""Tests for rewind.sandbox (LocalSandbox + host-side git tree helpers)."""
+from __future__ import annotations
+
+import os
+import shutil
+import stat
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+from rewind.sandbox import (
+    LocalSandbox,
+    RunResult,
+    default_sandbox,
+    export_tree,
+    init_single_commit,
+    overlay_files,
+)
+
+
+@pytest.fixture
+def sb() -> LocalSandbox:
+    return LocalSandbox()
+
+
+@pytest.fixture(autouse=True)
+def _pip_cache(tmp_path, monkeypatch):
+    monkeypatch.setenv("REWIND_PIP_CACHE", str(tmp_path / "pipcache"))
+
+
+# ---------------------------------------------------------------- run
+
+
+def test_default_sandbox_is_local():
+    assert isinstance(default_sandbox(), LocalSandbox)
+
+
+def test_run_captures_output_and_exit_code(sb, tmp_path):
+    r = sb.run("echo out; echo err >&2; exit 3", cwd=tmp_path, env={"PATH": "/usr/bin:/bin"})
+    assert isinstance(r, RunResult)
+    assert r.stdout == "out\n"
+    assert r.stderr == "err\n"
+    assert r.exit_code == 3
+    assert not r.timed_out
+    assert r.duration_s >= 0
+
+
+def test_run_respects_cwd_and_exact_env(sb, tmp_path, monkeypatch):
+    monkeypatch.setenv("REWIND_TEST_SENTINEL", "leak")
+    r = sb.run('pwd -P; echo "[$REWIND_TEST_SENTINEL]"', cwd=tmp_path, env={"PATH": "/bin"})
+    lines = r.stdout.splitlines()
+    assert Path(lines[0]) == tmp_path.resolve()
+    assert lines[1] == "[]"
+
+
+def test_run_decodes_invalid_utf8(sb, tmp_path):
+    r = sb.run(r"printf '\377ok'", cwd=tmp_path, env={"PATH": "/usr/bin:/bin"})
+    assert r.exit_code == 0
+    assert r.stdout.endswith("ok")
+
+
+def test_run_missing_cwd_does_not_raise(sb, tmp_path):
+    r = sb.run("true", cwd=tmp_path / "nope", env={})
+    assert r.exit_code == 127
+
+
+def _pid_dead(pid: int, wait_s: float = 3.0) -> bool:
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        # It may be a zombie awaiting reaping by launchd/init; check state.
+        ps = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+        if not ps.stdout.strip() or ps.stdout.strip().startswith("Z"):
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def test_timeout_kills_whole_process_group(sb, tmp_path):
+    pidfile = tmp_path / "pid"
+    t0 = time.monotonic()
+    r = sb.run(
+        f"sleep 60 & echo $! > {pidfile}; sleep 60",
+        cwd=tmp_path,
+        env={"PATH": "/usr/bin:/bin"},
+        timeout=1,
+    )
+    elapsed = time.monotonic() - t0
+    assert r.timed_out
+    assert r.exit_code is None
+    assert elapsed < 6, elapsed
+    pid = int(pidfile.read_text().strip())
+    assert _pid_dead(pid), f"grandchild {pid} still alive"
+
+
+def test_background_leftovers_killed_after_normal_exit(sb, tmp_path):
+    pidfile = tmp_path / "pid"
+    t0 = time.monotonic()
+    r = sb.run(f"sleep 60 & echo $! > {pidfile}; echo done", cwd=tmp_path,
+               env={"PATH": "/usr/bin:/bin"}, timeout=30)
+    assert r.exit_code == 0 and "done" in r.stdout
+    assert time.monotonic() - t0 < 6
+    assert _pid_dead(int(pidfile.read_text().strip()))
+
+
+def test_output_is_capped(sb, tmp_path, monkeypatch):
+    import rewind.sandbox as sbmod
+
+    monkeypatch.setattr(sbmod, "OUTPUT_CAP", 1000)
+    r = sb.run("i=0; while [ $i -lt 2000 ]; do echo 0123456789; i=$((i+1)); done; echo END",
+               cwd=tmp_path, env={"PATH": "/usr/bin:/bin"})
+    assert r.exit_code == 0
+    assert r.stdout.endswith("END\n")
+    assert "truncated" in r.stdout
+    assert len(r.stdout) < 1200
+
+
+# ---------------------------------------------------------------- workspace
+
+
+def test_workspace_layout_and_removal(sb):
+    with sb.workspace() as ws:
+        root = ws.root
+        assert ws.workspace.is_dir() and ws.task_dir.is_dir() and ws.home.is_dir()
+        assert ws.venv == root / "venv" and not ws.venv.exists()
+        assert ws.prompt_file == ws.task_dir / "prompt.txt"
+        assert root.name.startswith("rewind-ws-")
+    assert not root.exists()
+
+
+def test_workspace_removed_on_exception(sb):
+    with pytest.raises(ValueError):
+        with sb.workspace() as ws:
+            root = ws.root
+            raise ValueError("boom")
+    assert not root.exists()
+    # the sandbox is usable again afterwards
+    with sb.workspace() as ws2:
+        assert ws2.root.exists()
+
+
+def test_workspace_removed_despite_readonly_contents(sb):
+    with sb.workspace() as ws:
+        root = ws.root
+        d = ws.workspace / "ro" / "deep"
+        d.mkdir(parents=True)
+        f = d / "file.txt"
+        f.write_text("x")
+        f.chmod(0o444)
+        d.chmod(0o555)
+        (ws.workspace / "ro").chmod(0o500)
+    assert not root.exists()
+
+
+def test_second_concurrent_workspace_raises(sb):
+    with sb.workspace():
+        with pytest.raises(RuntimeError):
+            with sb.workspace():
+                pass
+
+
+# ---------------------------------------------------------------- env
+
+
+def test_env_isolation(sb, monkeypatch):
+    monkeypatch.setenv("REWIND_TEST_SENTINEL", "secret")
+    monkeypatch.setenv("REWIND_TEST_PASS", "ok")
+    with sb.workspace() as ws:
+        e = sb.env(ws)
+        assert "REWIND_TEST_SENTINEL" not in e
+        assert "REWIND_TEST_PASS" not in e
+        assert e["HOME"] == str(ws.home)
+        assert e["PATH"].split(":")[0] == str(ws.venv / "bin")
+        assert e["VIRTUAL_ENV"] == str(ws.venv)
+        assert e["REWIND_WORKSPACE"] == str(ws.workspace)
+        assert e["REWIND_PROMPT_FILE"] == str(ws.prompt_file)
+        assert e["PIP_CACHE_DIR"] == os.environ["REWIND_PIP_CACHE"]
+        assert Path(e["PIP_CACHE_DIR"]).is_dir()
+        assert e["LANG"] == e["LC_ALL"] == "C.UTF-8"
+        git = shutil.which("git")
+        if git:
+            assert os.path.dirname(git) in e["PATH"].split(":")
+
+        e2 = sb.env(ws, passthrough=["REWIND_TEST_PASS", "REWIND_NOT_SET_ANYWHERE"],
+                    home="host", extra={"LANG": "en_US.UTF-8", "FOO": "bar"})
+        assert e2["REWIND_TEST_PASS"] == "ok"
+        assert "REWIND_NOT_SET_ANYWHERE" not in e2
+        assert "REWIND_TEST_SENTINEL" not in e2
+        assert e2["HOME"] == os.environ["HOME"]
+        assert e2["LANG"] == "en_US.UTF-8" and e2["FOO"] == "bar"
+
+        # and in an actual child process
+        r = sb.run('echo "[$REWIND_TEST_SENTINEL][$HOME]"', cwd=ws.workspace, env=e)
+        assert r.stdout.strip() == f"[][{ws.home}]"
+
+
+# ---------------------------------------------------------------- venv
+
+
+@pytest.mark.skipif(shutil.which("python3.12") is None, reason="python3.12 not installed")
+def test_create_venv_and_run_python(sb):
+    with sb.workspace() as ws:
+        r = sb.create_venv(ws, "3.12")
+        assert r.exit_code == 0, r.stderr
+        assert (ws.venv / "bin" / "python").exists()
+        r2 = sb.run('python -c "import sys; print(sys.prefix)"', cwd=ws.workspace, env=sb.env(ws))
+        assert r2.exit_code == 0, r2.stderr
+        assert Path(r2.stdout.strip()).resolve() == ws.venv.resolve()
+
+
+def test_create_venv_unknown_version(sb):
+    with sb.workspace() as ws:
+        r = sb.create_venv(ws, "2.9.99")
+        assert r.exit_code == 127
+        assert "not found" in r.stderr
+        r = sb.create_venv(ws, "/no/such/python")
+        assert r.exit_code == 127
+
+
+# ---------------------------------------------------------------- git helpers
+
+
+def _git(repo: Path, *args: str) -> str:
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+         "-C", str(repo), *args],
+        check=True, capture_output=True, text=True, env=env,
+    ).stdout
+
+
+@pytest.fixture
+def repo(tmp_path) -> tuple[Path, str, str]:
+    r = tmp_path / "src"
+    r.mkdir()
+    _git(r, "init", "-q", "-b", "main")
+    (r / "pkg").mkdir()
+    (r / "pkg" / "mod.py").write_text("x = 1\n")
+    (r / "old.py").write_text("gone soon\n")
+    (r / "bin.dat").write_bytes(b"\x00\x01\xff")
+    _git(r, "add", "-A")
+    _git(r, "commit", "-q", "-m", "one")
+    c1 = _git(r, "rev-parse", "HEAD").strip()
+    (r / "pkg" / "mod.py").write_text("x = 2\n")
+    (r / "tests").mkdir()
+    (r / "tests" / "test_new.py").write_text("def test(): pass\n")
+    (r / "bin.dat").write_bytes(b"\xff\x00\x02\x03")
+    (r / "old.py").unlink()
+    _git(r, "add", "-A")
+    _git(r, "commit", "-q", "-m", "two")
+    _git(r, "tag", "v1")
+    c2 = _git(r, "rev-parse", "HEAD").strip()
+    return r, c1, c2
+
+
+def test_export_tree(repo, tmp_path):
+    r, c1, _ = repo
+    dest = tmp_path / "out"
+    export_tree(r, c1, dest)
+    assert not (dest / ".git").exists()
+    assert (dest / "pkg" / "mod.py").read_text() == "x = 1\n"
+    assert (dest / "old.py").exists()
+    assert not (dest / "tests").exists()
+
+
+def test_export_tree_bad_commit_raises(repo, tmp_path):
+    r, _, _ = repo
+    with pytest.raises(RuntimeError):
+        export_tree(r, "deadbeef" * 5, tmp_path / "out")
+
+
+def test_overlay_files(repo, tmp_path):
+    r, c1, c2 = repo
+    dest = tmp_path / "out"
+    export_tree(r, c1, dest)
+    overlay_files(r, c2, ["pkg/mod.py", "tests/test_new.py", "old.py", "bin.dat", "never.py"], dest)
+    assert (dest / "pkg" / "mod.py").read_text() == "x = 2\n"
+    assert (dest / "tests" / "test_new.py").read_text() == "def test(): pass\n"
+    assert not (dest / "old.py").exists()
+    assert (dest / "bin.dat").read_bytes() == b"\xff\x00\x02\x03"
+    assert not (dest / "never.py").exists()
+
+
+def test_overlay_rejects_escaping_paths(repo, tmp_path):
+    r, _, c2 = repo
+    dest = tmp_path / "out"
+    dest.mkdir()
+    for bad in ["../evil.py", "/etc/passwd", "a/../../evil.py"]:
+        with pytest.raises(ValueError):
+            overlay_files(r, c2, [bad], dest)
+    # parent directory symlinked outside dest
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (dest / "pkg").symlink_to(outside)
+    with pytest.raises(ValueError):
+        overlay_files(r, c2, ["pkg/mod.py"], dest)
+    assert not (outside / "mod.py").exists()
+
+
+def test_init_single_commit(repo, tmp_path, monkeypatch):
+    r, c1, c2 = repo
+    # A hostile global git config: a hooks path with a pre-commit/post-commit
+    # hook that would leave a marker. init_single_commit must ignore it.
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    marker = tmp_path / "hook-ran"
+    for name in ("pre-commit", "post-commit", "commit-msg"):
+        h = hooks / name
+        h.write_text(f"#!/bin/sh\ntouch {marker}\n")
+        h.chmod(h.stat().st_mode | stat.S_IXUSR)
+    gcfg = tmp_path / "gitconfig"
+    gcfg.write_text(f"[core]\n\thooksPath = {hooks}\n[commit]\n\tgpgsign = true\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gcfg))
+    monkeypatch.setenv("GIT_DIR", str(r / ".git"))  # must not leak in either
+
+    dest = tmp_path / "out"
+    export_tree(r, c2, dest)
+    (dest / "pkg" / "__pycache__").mkdir()
+    (dest / "pkg" / "__pycache__" / "mod.cpython-312.pyc").write_bytes(b"x")
+    init_single_commit(dest)
+    monkeypatch.delenv("GIT_DIR")
+    monkeypatch.delenv("GIT_CONFIG_GLOBAL")
+
+    assert not marker.exists()
+    assert _git(dest, "rev-list", "--all", "--count").strip() == "1"
+    assert _git(dest, "remote").strip() == ""
+    assert _git(dest, "tag").strip() == ""
+    assert _git(dest, "log", "-1", "--format=%an <%ae>|%s").strip() == "rewind <rewind@localhost>|base"
+    assert _git(dest, "status", "--porcelain").strip() == ""
+    files = _git(dest, "ls-files").split()
+    assert "pkg/mod.py" in files and not any("__pycache__" in f for f in files)
+    # the source repo is untouched
+    assert _git(r, "rev-parse", "HEAD").strip() == c2
+
+
+def test_init_single_commit_empty_tree(tmp_path):
+    dest = tmp_path / "empty"
+    dest.mkdir()
+    init_single_commit(dest)
+    assert _git(dest, "rev-list", "--all", "--count").strip() == "1"

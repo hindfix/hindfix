@@ -20,9 +20,31 @@ from __future__ import annotations
 
 import abc
 import contextlib
+import os
+import re
+import shlex
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator, Sequence
+
+# Minimal system PATH for sandboxed subprocesses (see Sandbox.env).
+SYSTEM_PATH = ("/usr/local/bin", "/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin")
+
+# Each captured stream keeps only its last OUTPUT_CAP bytes, so a runaway agent
+# printing forever cannot exhaust host memory. A marker is prepended when
+# output was dropped.
+OUTPUT_CAP = 2 * 1024 * 1024
+
+# Grace period between SIGTERM and SIGKILL of a timed-out process group.
+KILL_GRACE_S = 3.0
 
 
 @dataclass
@@ -107,14 +129,123 @@ class Sandbox(abc.ABC):
 def export_tree(repo: Path, commit: str, dest: Path) -> None:
     """Write the tree of `commit` into `dest` with `git archive | tar -x`.
     No .git, no history."""
-    raise NotImplementedError
+    dest = Path(dest)
+    dest.mkdir(parents=True, exist_ok=True)
+    archive = subprocess.Popen(
+        ["git", "-C", str(repo), "archive", "--format=tar", commit],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        tar = subprocess.run(
+            ["tar", "-x", "-f", "-", "-C", str(dest)],
+            stdin=archive.stdout,
+            capture_output=True,
+            timeout=600,
+        )
+    except subprocess.TimeoutExpired:
+        archive.kill()
+        raise RuntimeError(f"export_tree {commit}: tar timed out") from None
+    finally:
+        assert archive.stdout is not None
+        archive.stdout.close()
+    try:
+        _, archive_err = archive.communicate(timeout=60)
+    except subprocess.TimeoutExpired:
+        archive.kill()
+        archive.communicate()
+        raise RuntimeError(f"export_tree {commit}: git archive timed out") from None
+    if archive.returncode != 0:
+        raise RuntimeError(
+            f"git archive {commit} failed: {archive_err.decode(errors='replace').strip()}"
+        )
+    if tar.returncode != 0:
+        raise RuntimeError(f"tar -x failed: {tar.stderr.decode(errors='replace').strip()}")
+
+
+def _git_bytes(repo: Path, *args: str, timeout: float = 120) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", "--literal-pathspecs", "-C", str(repo), *args],
+        capture_output=True,
+        timeout=timeout,
+    )
+
+
+def _safe_target(dest: Path, rel: str) -> Path:
+    """dest/rel, refusing anything that would land outside dest (absolute
+    paths, `..`, or a parent directory that is a symlink pointing out)."""
+    if not rel or os.path.isabs(rel) or ".." in Path(rel).parts:
+        raise ValueError(f"refusing unsafe path {rel!r}")
+    root = dest.resolve()
+    target = dest / rel
+    parent = target.parent.resolve()
+    if parent != root and not parent.is_relative_to(root):
+        raise ValueError(f"path {rel!r} escapes {dest}")
+    return parent / target.name
+
+
+def _remove_path(p: Path) -> None:
+    if p.is_symlink() or p.is_file():
+        p.unlink()
+    elif p.is_dir():
+        _force_rmtree(p)
 
 
 def overlay_files(repo: Path, commit: str, paths: Sequence[str], dest: Path) -> None:
     """For each path: write its content at `commit` into dest/path (creating
     parent dirs). If the path does not exist at `commit`, delete dest/path if
     present."""
-    raise NotImplementedError
+    # Implementation note: `git ls-tree` is used instead of `cat-file -e` so we
+    # get existence, mode (exec bit, symlink) and blob id in one call; the blob
+    # is read as bytes so binary files survive.
+    dest = Path(dest)
+    for rel in paths:
+        target = _safe_target(dest, rel)
+        ls = _git_bytes(repo, "ls-tree", "-z", "--full-tree", commit, "--", rel)
+        if ls.returncode != 0:
+            raise RuntimeError(
+                f"git ls-tree {commit} {rel} failed: {ls.stderr.decode(errors='replace').strip()}"
+            )
+        entry = ls.stdout.split(b"\0", 1)[0]
+        if not entry:
+            if target.exists() or target.is_symlink():
+                _remove_path(target)
+            continue
+        meta, _, _name = entry.partition(b"\t")
+        mode, otype, sha = meta.decode().split()
+        if otype != "blob":
+            raise ValueError(f"{rel!r} at {commit} is a {otype}, not a file")
+        blob = _git_bytes(repo, "cat-file", "blob", sha)
+        if blob.returncode != 0:
+            raise RuntimeError(
+                f"git cat-file {sha} failed: {blob.stderr.decode(errors='replace').strip()}"
+            )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists() or target.is_symlink():
+            _remove_path(target)
+        if mode == "120000":
+            os.symlink(blob.stdout, target)
+        else:
+            target.write_bytes(blob.stdout)
+            if mode == "100755":
+                target.chmod(target.stat().st_mode | 0o111)
+
+
+_EXCLUDES = ("__pycache__/", "*.pyc", "*.egg-info/", ".pytest_cache/", "build/", "dist/")
+
+
+def _isolated_git_env() -> dict[str, str]:
+    """Env for host-side git that ignores the user's global/system config
+    (hooks, templates, signing, aliases) and any inherited GIT_DIR etc."""
+    return {
+        "PATH": os.environ.get("PATH", ":".join(SYSTEM_PATH)),
+        "HOME": os.environ.get("HOME", "/"),
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+    }
 
 
 def init_single_commit(dest: Path) -> None:
@@ -122,7 +253,32 @@ def init_single_commit(dest: Path) -> None:
     *.egg-info/, .pytest_cache/, build/, dist/), add everything and make
     exactly one commit with a fixed neutral identity ("rewind
     <rewind@localhost>") and message "base". No remotes, no tags."""
-    raise NotImplementedError
+    dest = Path(dest)
+    env = _isolated_git_env()
+    base = [
+        "git",
+        "-c", "user.name=rewind",
+        "-c", "user.email=rewind@localhost",
+        "-c", "commit.gpgsign=false",
+        "-c", "tag.gpgsign=false",
+        "-c", "init.defaultBranch=main",
+        "-c", "core.hooksPath=/dev/null",
+        "-C", str(dest),
+    ]
+
+    def g(*args: str) -> None:
+        proc = subprocess.run([*base, *args], env=env, capture_output=True, text=True,
+                              errors="replace", timeout=300)
+        if proc.returncode != 0:
+            raise RuntimeError(f"git {' '.join(args)} in {dest} failed: {proc.stderr.strip()}")
+
+    # --template= : no template dir, so no sample hooks or other template files.
+    g("init", "-q", "--template=")
+    info = dest / ".git" / "info"
+    info.mkdir(parents=True, exist_ok=True)
+    (info / "exclude").write_text("\n".join(_EXCLUDES) + "\n")
+    g("add", "-A")
+    g("commit", "-q", "--no-verify", "--allow-empty", "-m", "base")
 
 
 def default_sandbox() -> Sandbox:
@@ -130,9 +286,256 @@ def default_sandbox() -> Sandbox:
     return LocalSandbox()
 
 
+def _make_writable_tree(path: Path) -> None:
+    """Best effort: give the owner rwx on every directory and w on every file
+    under `path` (top-down, so unreadable directories become listable)."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return
+    if stat.S_ISLNK(st.st_mode):
+        return
+    if stat.S_ISDIR(st.st_mode):
+        with contextlib.suppress(OSError):
+            os.chmod(path, st.st_mode | stat.S_IRWXU)
+        try:
+            names = os.listdir(path)
+        except OSError:
+            return
+        for name in names:
+            _make_writable_tree(Path(path) / name)
+    else:
+        with contextlib.suppress(OSError):
+            os.chmod(path, st.st_mode | stat.S_IWUSR)
+
+
+def _force_rmtree(path: Path) -> None:
+    """rmtree that also copes with read-only files/directories an agent may
+    have created. Never raises."""
+
+    def on_error(func, p, _exc) -> None:  # noqa: ANN001
+        # Make the entry and its parent writable, then retry once.
+        for q in (os.path.dirname(p), p):
+            with contextlib.suppress(OSError):
+                os.chmod(q, os.lstat(q).st_mode | stat.S_IRWXU)
+        with contextlib.suppress(OSError):
+            func(p)
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=on_error)  # type: ignore[call-arg]
+    else:  # pragma: no cover
+        shutil.rmtree(path, onerror=on_error)
+    if os.path.lexists(path):
+        _make_writable_tree(Path(path))
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def _pip_cache_dir() -> Path:
+    p = Path(os.environ.get("REWIND_PIP_CACHE") or Path.home() / ".cache" / "rewind" / "pip")
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+class _TailBuffer:
+    """Drains a pipe in a thread, keeping only the last `cap` bytes."""
+
+    def __init__(self, stream, cap: int | None = None) -> None:  # noqa: ANN001
+        self._stream = stream
+        self._cap = cap or OUTPUT_CAP
+        self._buf = bytearray()
+        self._dropped = 0
+        self._thread = threading.Thread(target=self._drain, daemon=True)
+        self._thread.start()
+
+    def _drain(self) -> None:
+        fd = self._stream.fileno()
+        while True:
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError:
+                break
+            if not chunk:
+                break
+            self._buf += chunk
+            if len(self._buf) > 2 * self._cap:
+                excess = len(self._buf) - self._cap
+                del self._buf[:excess]
+                self._dropped += excess
+
+    def join(self, timeout: float | None) -> bool:
+        self._thread.join(timeout)
+        return not self._thread.is_alive()
+
+    def text(self) -> str:
+        data = bytes(self._buf)
+        dropped = self._dropped
+        if len(data) > self._cap:
+            dropped += len(data) - self._cap
+            data = data[-self._cap:]
+        out = data.decode("utf-8", errors="replace")
+        if dropped:
+            out = f"[rewind: {dropped} earlier bytes of output truncated]\n" + out
+        return out
+
+
+def _killpg(pgid: int, sig: int) -> None:
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(pgid, sig)
+
+
 class LocalSandbox(Sandbox):
     """No-container backend: temp dirs, per-workspace venv, scrubbed env, temp
     HOME, process-group kill on timeout. Shared pip cache at
     ~/.cache/rewind/pip (override with REWIND_PIP_CACHE)."""
 
-    # implementation pending
+    def __init__(self) -> None:
+        self._active = False
+
+    # ------------------------------------------------------------ run
+
+    def run(
+        self,
+        cmd: str,
+        cwd: Path,
+        env: dict[str, str] | None = None,
+        timeout: float = 600,
+    ) -> RunResult:
+        start = time.monotonic()
+        try:
+            proc = subprocess.Popen(
+                ["/bin/sh", "-c", cmd],
+                cwd=str(cwd),
+                env=dict(env or {}),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=True,  # own process group => killpg reaches grandchildren
+            )
+        except OSError as e:  # e.g. cwd missing
+            return RunResult(cmd, 127, "", f"rewind: failed to start command: {e}",
+                             time.monotonic() - start, False)
+        pgid = proc.pid  # session leader: pgid == pid
+        out = _TailBuffer(proc.stdout)
+        err = _TailBuffer(proc.stderr)
+        timed_out = False
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            _killpg(pgid, signal.SIGTERM)
+            try:
+                proc.wait(timeout=KILL_GRACE_S)
+            except subprocess.TimeoutExpired:
+                pass
+            _killpg(pgid, signal.SIGKILL)
+            proc.wait()
+        # The leader is gone. Kill anything it left running in its group
+        # (background jobs, daemons) so they neither outlive the run nor hold
+        # our pipes open. Processes that called setsid() themselves escape this.
+        _killpg(pgid, signal.SIGKILL)
+        # If an escaped process still holds a pipe, give up on the rest of its
+        # output: the daemon reader thread keeps the fd until that process
+        # exits (we must not close an fd another thread is blocked reading,
+        # or the number could be reused under it).
+        deadline = time.monotonic() + 5
+        for buf, s in ((out, proc.stdout), (err, proc.stderr)):
+            if buf.join(max(0.0, deadline - time.monotonic())):
+                with contextlib.suppress(OSError):
+                    s.close()  # type: ignore[union-attr]
+        return RunResult(
+            cmd=cmd,
+            exit_code=None if timed_out else proc.returncode,
+            stdout=out.text(),
+            stderr=err.text(),
+            duration_s=time.monotonic() - start,
+            timed_out=timed_out,
+        )
+
+    # ------------------------------------------------------------ workspace
+
+    @contextlib.contextmanager
+    def _workspace(self) -> Iterator[Workspace]:
+        if self._active:
+            raise RuntimeError("a workspace is already open on this sandbox (one at a time)")
+        self._active = True
+        root: Path | None = None
+        try:
+            root = Path(tempfile.mkdtemp(prefix="rewind-ws-")).resolve()
+            ws = Workspace(
+                root=root,
+                workspace=root / "workspace",
+                venv=root / "venv",
+                task_dir=root / "task",
+                home=root / "home",
+            )
+            for d in (ws.workspace, ws.task_dir, ws.home, root / "tmp"):
+                d.mkdir()
+            yield ws
+        finally:
+            if root is not None:
+                _force_rmtree(root)
+            self._active = False
+
+    def workspace(self) -> contextlib.AbstractContextManager[Workspace]:
+        return self._workspace()
+
+    # ------------------------------------------------------------ venv
+
+    def create_venv(self, ws: Workspace, python: str) -> RunResult:
+        python = python.strip()
+        name = f"python{python}" if re.fullmatch(r"\d+(\.\d+)*", python) else python
+        if os.sep in name:
+            exe = name if os.access(name, os.X_OK) and not os.path.isdir(name) else None
+        else:
+            exe = shutil.which(name)
+        cmd = f"{shlex.quote(exe or name)} -m venv {shlex.quote(str(ws.venv))}"
+        if exe is None:
+            return RunResult(cmd, 127, "", f"rewind: python interpreter {name!r} not found "
+                             f"(from python = {python!r})", 0.0, False)
+        env = {
+            "PATH": ":".join(SYSTEM_PATH),
+            "HOME": str(ws.home),
+            "LANG": "C.UTF-8",
+            "LC_ALL": "C.UTF-8",
+        }
+        return self.run(cmd, cwd=ws.root, env=env, timeout=120)
+
+    # ------------------------------------------------------------ env
+
+    def env(
+        self,
+        ws: Workspace,
+        passthrough: Sequence[str] = (),
+        home: str = "temp",
+        extra: dict[str, str] | None = None,
+    ) -> dict[str, str]:
+        if home not in ("temp", "host"):
+            raise ValueError(f"home must be 'temp' or 'host', got {home!r}")
+        path = [str(ws.venv / "bin"), *SYSTEM_PATH]
+        host_path = os.environ.get("PATH", "")
+        for tool in ("git", "claude"):
+            found = shutil.which(tool, path=host_path)
+            if found:
+                d = os.path.dirname(found)
+                if d not in path:
+                    path.append(d)
+        e: dict[str, str] = {
+            "PATH": ":".join(path),
+            "VIRTUAL_ENV": str(ws.venv),
+            "HOME": str(ws.home) if home == "temp" else os.environ.get("HOME", str(Path.home())),
+            "PIP_CACHE_DIR": str(_pip_cache_dir()),
+            "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "LANG": "C.UTF-8",
+            "LC_ALL": "C.UTF-8",
+            "REWIND_WORKSPACE": str(ws.workspace),
+            "REWIND_PROMPT_FILE": str(ws.prompt_file),
+            # temp files stay inside the workspace root and are deleted with it
+            "TMPDIR": str(ws.root / "tmp"),
+        }
+        for name in passthrough:
+            if name in os.environ:
+                e[name] = os.environ[name]
+        if extra:
+            e.update(extra)
+        return e

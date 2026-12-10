@@ -43,3 +43,54 @@ def test_side_outcome_flaky_and_stable():
 def test_build_test_command_quotes_paths():
     cmd = build_test_command("pytest --junitxml={junit} {files}", Path("/tmp/a b/j.xml"), ["tests/test x.py", "t.py"])
     assert cmd == "pytest --junitxml='/tmp/a b/j.xml' 'tests/test x.py' t.py"
+
+
+# ---------------------------------------------------------------- milestone 2 check (real installs)
+
+from rewind import models  # noqa: E402
+from rewind.mine import mine_repo  # noqa: E402
+from rewind.validate import validate_tasks  # noqa: E402
+
+
+def test_validate_toy_repo(toy, workdir):
+    """Real fix is valid with the right fail_to_pass; fake fix is rejected."""
+    path, shas = toy
+    mine_repo(str(path))
+    tasks = {t.fix_commit: t for t in validate_tasks()}
+
+    real = tasks[shas["real_fix"]]
+    assert real.status == "valid", real.reject_reason
+    assert real.fail_to_pass == ["tests.test_core::test_clamp_at_hi"]
+    assert set(real.pass_to_pass) == {
+        "tests.test_core::test_clamp_below",
+        "tests.test_core::test_clamp_above",
+        "tests.test_core::test_clamp_inside",
+        "tests.test_core::test_mean",
+    }
+
+    fake = tasks[shas["fake_fix"]]
+    assert fake.status == "rejected"
+    assert fake.reject_reason == "no_failing_test"
+    assert fake.fail_to_pass == []
+
+    # results are persisted, logs written, nothing left on disk
+    saved = {t.fix_commit: t.status for t in models.load_tasks()}
+    assert saved == {shas["real_fix"]: "valid", shas["fake_fix"]: "rejected"}
+    assert any((models.validation_logs_dir() / real.task_id).glob("B_install.log"))
+
+
+def test_validate_limit_stops_after_valid(toy, workdir):
+    path, shas = toy
+    mine_repo(str(path))
+    done = validate_tasks(limit=1)
+    # newest first: fake_fix is newer, so it is validated (rejected) before real_fix becomes valid
+    assert [t.status for t in done] == ["rejected", "valid"]
+    assert validate_tasks(limit=1) == []  # already have 1 valid
+
+
+def test_install_failure_is_rejected(toy, workdir):
+    path, shas = toy
+    mine_repo(str(path))
+    cfg = models.Config(repo=models.RepoConfig(install="exit 3"))
+    done = validate_tasks(config=cfg)
+    assert {t.reject_reason for t in done} == {"install_failed"}
