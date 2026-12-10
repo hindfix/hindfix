@@ -343,3 +343,21 @@ def test_init_single_commit_empty_tree(tmp_path):
     dest.mkdir()
     init_single_commit(dest)
     assert _git(dest, "rev-list", "--all", "--count").strip() == "1"
+
+
+def test_sweep_removes_only_dead_owners(tmp_path, monkeypatch):
+    import subprocess
+    import tempfile as _tf
+    from rewind.sandbox import OWNER_FILE, sweep_stale_workspaces
+
+    monkeypatch.setattr(_tf, "tempdir", str(tmp_path))
+    dead = subprocess.Popen(["true"]); dead.wait()
+    live, gone, legacy = tmp_path / "rewind-ws-live", tmp_path / "rewind-ws-gone", tmp_path / "rewind-ws-old"
+    for d in (live, gone, legacy):
+        d.mkdir()
+    (live / OWNER_FILE).write_text(str(os.getpid()))
+    (gone / OWNER_FILE).write_text(str(dead.pid))
+    os.utime(legacy, (0, 0))  # no owner file and ancient
+    removed = sweep_stale_workspaces()
+    assert sorted(p.name for p in removed) == ["rewind-ws-gone", "rewind-ws-old"]
+    assert live.exists() and not gone.exists() and not legacy.exists()

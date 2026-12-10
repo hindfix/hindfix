@@ -326,6 +326,41 @@ def reap_workspace(ws: Workspace) -> list[int]:
     return sorted(pids)
 
 
+OWNER_FILE = ".rewind-owner"  # pid of the rewind process that created the workspace
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def sweep_stale_workspaces(max_age_s: float = 3600) -> list[Path]:
+    """Delete workspaces left behind by a rewind process that was killed
+    (SIGKILL, closed terminal). A workspace is stale when its owner pid is
+    dead, or it has no owner file and is older than max_age_s. Workspaces of
+    live rewind processes are never touched."""
+    removed = []
+    for root in Path(tempfile.gettempdir()).glob("rewind-ws-*"):
+        owner = root / OWNER_FILE
+        try:
+            if owner.exists():
+                stale = not _alive(int(owner.read_text().strip() or 0))
+            else:
+                stale = time.time() - root.stat().st_mtime > max_age_s
+        except (OSError, ValueError):
+            continue
+        if stale:
+            reap_workspace(Workspace(root, root / "workspace", root / "venv", root / "task", root / "home"))
+            _force_rmtree(root)
+            removed.append(root)
+    return removed
+
+
 def default_sandbox() -> Sandbox:
     """The backend selected for this run. Today always LocalSandbox."""
     return LocalSandbox()
@@ -441,6 +476,7 @@ class LocalSandbox(Sandbox):
 
     def __init__(self) -> None:
         self._active = False
+        sweep_stale_workspaces()
 
     # ------------------------------------------------------------ run
 
@@ -524,6 +560,7 @@ class LocalSandbox(Sandbox):
                 home=root / "home",
                 token=secrets.token_hex(16),
             )
+            (root / OWNER_FILE).write_text(str(os.getpid()))
             for d in (ws.workspace, ws.task_dir, ws.home, root / "tmp"):
                 d.mkdir()
             yield ws
