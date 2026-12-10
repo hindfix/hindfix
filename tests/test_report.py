@@ -123,7 +123,7 @@ def _scoreboard_rows(md: str) -> dict[str, list[str]]:
 
 
 class _Checker(HTMLParser):
-    VOID = {"meta", "br", "hr", "img", "input", "link"}
+    VOID = {"meta", "br", "hr", "img", "input", "link", "col", "wbr"}
 
     def __init__(self) -> None:
         super().__init__()
@@ -160,7 +160,7 @@ def test_writes_both_files(state: Path):
 def test_scoreboard(state: Path):
     md = report.write_report()[0].read_text()
     rows = _scoreboard_rows(md)
-    assert list(rows) == ["oracle", "claude", "noop"]  # resolved desc, then name
+    assert list(rows) == ["claude", "oracle", "noop"]  # contestants by share, then calibration agents
     # agent, resolved, median, timeouts, errors, cost, tokens
     assert rows["oracle"] == ["oracle", "3/3 (100%)", "2.0", "0", "0", "n/a", "n/a"]
     assert rows["claude"] == [

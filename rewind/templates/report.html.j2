@@ -4,175 +4,230 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>rewind report: {{ repo }}</title>
+<title>rewind: {{ repo }}</title>
 <style>
+/* VOICE work: a results page, read by people who will check the numbers
+   IDEA the results page of a sports federation report: the finding as headline, standings as bars, a match grid
+   PICTURE the standings, one bar per agent, contestants in ink, the leader in orange, calibration agents in grey
+   COLOUR sky band #4fb3e8, white ground, ink #10223a, orange #ff7a1a for the leader; night #0b1726
+   TYPE system sans (self-contained file, no web fonts), 600 for display, tabular figures in columns
+   LAYOUT band with headline + key figures, standings full width, task grid, then the fine print in two columns */
 :root {
-  --bg: #ffffff; --fg: #1d2129; --muted: #5f6673; --line: #e3e6ea; --head: #f5f6f8;
-  --link: #0b5fcc; --code: #f1f3f5;
-  --pass-fg: #116329; --pass-bg: #dcf5e3;
-  --fail-fg: #a40e26; --fail-bg: #fde3e6;
-  --timeout-fg: #7a4b00; --timeout-bg: #fff1cc;
-  --error-fg: #5a2a8a; --error-bg: #efe3fb;
+  --bg: #ffffff; --ink: #10223a; --muted: #52617a; --line: #dfe5ec; --soft: #f3f6f9;
+  --band: #4fb3e8; --band-ink: #0b1f33; --band-muted: #173a57;
+  --lead: #ff7a1a; --bar: #10223a; --cal: #b5bfcb; --track: #e8edf2; --link: #0a5fa8;
+  --pass-fg: #0f5f2e; --pass-bg: #d6f2df; --fail-fg: #9b1c2c; --fail-bg: #fbe4e7;
+  --timeout-fg: #7a4800; --timeout-bg: #ffeccc; --error-fg: #59308a; --error-bg: #ece2fa;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #14161a; --fg: #e4e6ea; --muted: #9aa1ad; --line: #2b2f36; --head: #1c1f24;
-    --link: #6aa8ff; --code: #22262c;
-    --pass-fg: #7ee2a0; --pass-bg: #12351f;
-    --fail-fg: #ff9aa8; --fail-bg: #431720;
-    --timeout-fg: #ffd27a; --timeout-bg: #3d2e0a;
-    --error-fg: #d4b2ff; --error-bg: #2f1f45;
+    --bg: #0b1726; --ink: #e6edf5; --muted: #9db0c6; --line: #22354b; --soft: #112238;
+    --band: #12405f; --band-ink: #f2f8fd; --band-muted: #b9d6ec;
+    --lead: #ff8c3a; --bar: #cfe0f0; --cal: #4b5f76; --track: #1a2d44; --link: #7cc4f2;
+    --pass-fg: #8fe0aa; --pass-bg: #123a24; --fail-fg: #ffa3ae; --fail-bg: #3d1820;
+    --timeout-fg: #ffd08a; --timeout-bg: #3b2a0c; --error-fg: #d5b8ff; --error-bg: #2c1f45;
   }
 }
-* { box-sizing: border-box; }
-body {
-  margin: 0; background: var(--bg); color: var(--fg);
-  font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-}
-main { max-width: 1200px; margin: 0 auto; padding: 32px 20px 48px; }
-h1 { font-size: 1.6rem; margin: 0 0 4px; }
-h2 { font-size: 1.15rem; margin: 36px 0 12px; }
-a { color: var(--link); }
-code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.9em; }
-code { background: var(--code); padding: 1px 5px; border-radius: 4px; }
-.sub { color: var(--muted); margin: 0 0 20px; }
-dl.meta { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0; }
+* { box-sizing: border-box; min-width: 0; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; overflow-x: clip; }
+.band { padding: clamp(28px, 4vw, 56px) max(5vw, 16px); }
+.inner { max-width: 1240px; margin: 0 auto; }
+a { color: var(--link); text-underline-offset: 2px; }
+code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.88em; }
+.top { background: var(--band); color: var(--band-ink); }
+.top .inner { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 32px 48px; align-items: end; }
+.kicker { margin: 0 0 10px; font-weight: 600; color: var(--band-muted); }
+h1 { margin: 0; font-size: clamp(32px, 4.4vw, 50px); line-height: 1.05; letter-spacing: -0.02em; font-weight: 650; }
+.figs { display: grid; grid-template-columns: repeat(auto-fit, minmax(8.5em, 1fr)); gap: 18px 24px; margin: 0; }
+.figs div { border-top: 2px solid color-mix(in srgb, var(--band-ink) 35%, transparent); padding-top: 8px; }
+.figs dt { font-size: 14px; color: var(--band-muted); }
+.figs dd { margin: 0; font-size: 28px; font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1.15; white-space: nowrap; }
+.figs dd small { font-size: 14px; font-weight: 500; color: var(--band-muted); white-space: normal; }
+.check { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; margin: 0; font-size: 15px; }
+.check b { font-weight: 650; }
+.check .ok { color: var(--band-ink); }
+.check .bad { background: var(--bg); color: var(--fail-fg); padding: 2px 10px; border-radius: 4px; font-weight: 650; }
+h2 { margin: 0 0 4px; font-size: 24px; letter-spacing: -0.01em; }
+.lede { margin: 0 0 18px; color: var(--muted); max-width: 70ch; }
+section + section { border-top: 1px solid var(--line); }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; }
+th, td { padding: 10px 12px; text-align: left; vertical-align: middle; border-bottom: 1px solid var(--line); }
+thead th { font-size: 14px; font-weight: 600; color: var(--muted); white-space: nowrap; border-bottom: 1.5px solid var(--ink); }
+.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.agent { font-weight: 650; white-space: nowrap; }
+.tag { display: block; font-size: 13px; font-weight: 400; color: var(--muted); }
+td.barcell { width: 42%; min-width: 140px; }
+.track { height: 14px; background: var(--track); border-radius: 0 3px 3px 0; }
+.fill { width: calc(var(--w) * 1%); height: 100%; background: var(--bar); border-radius: 0 3px 3px 0; min-width: 2px; }
+tr.lead .fill { background: var(--lead); }
+tr.cal .fill { background: var(--cal); }
+tr.cal .agent { color: var(--muted); }
+.score { font-size: 18px; font-weight: 650; }
+.grid td.cellwrap { padding: 4px; min-width: 128px; }
+.cellbox { display: block; border-radius: 4px; padding: 7px 10px; }
+.c-pass { background: var(--pass-bg); } .c-fail { background: var(--fail-bg); }
+.c-timeout { background: var(--timeout-bg); } .c-error { background: var(--error-bg); }
+.badge { font-weight: 650; font-size: 15px; white-space: nowrap; }
+.badge::before { margin-right: 5px; }
+.s-pass { color: var(--pass-fg); } .s-pass::before { content: "\2713"; }
+.s-fail { color: var(--fail-fg); } .s-fail::before { content: "\2717"; }
+.s-timeout { color: var(--timeout-fg); } .s-timeout::before { content: "\23F1"; }
+.s-error { color: var(--error-fg); } .s-error::before { content: "!"; }
+.detail { display: block; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.links { font-size: 13px; } .links a + a { margin-left: 8px; }
+.none { color: var(--muted); padding-left: 10px; }
+.c-agent { width: calc(62% / var(--n)); }
+.nw { white-space: nowrap; }
+td.task { min-width: 240px; }
+.stmt { display: block; font-size: 14px; color: var(--muted); max-width: 52ch; }
+.fine { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: 32px 56px; }
+dl.meta { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 18px; margin: 0; font-size: 15px; }
 dl.meta dt { color: var(--muted); }
 dl.meta dd { margin: 0; overflow-wrap: anywhere; }
-ul.reasons { margin: 4px 0 0; padding-left: 18px; }
-.wrap { overflow: auto; max-height: 80vh; border: 1px solid var(--line); border-radius: 8px; }
-table { border-collapse: separate; border-spacing: 0; width: 100%; }
-th, td { padding: 8px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
-tr:last-child td { border-bottom: 0; }
-thead th {
-  position: sticky; top: 0; z-index: 1; background: var(--head);
-  font-weight: 600; font-size: 0.85rem; white-space: nowrap;
+.reasons { list-style: none; padding: 0; margin: 4px 0 0; }
+.reasons li { display: flex; gap: 8px; font-size: 14px; }
+.reasons .n { font-variant-numeric: tabular-nums; font-weight: 650; min-width: 2ch; text-align: right; }
+ol.caveats { margin: 0; padding-left: 20px; font-size: 15px; }
+ol.caveats li { margin-bottom: 8px; }
+h3 { margin: 0 0 12px; font-size: 17px; }
+.empty { margin: 0; padding: 18px; background: var(--soft); border-radius: 4px; color: var(--muted); }
+.foot { font-size: 13px; color: var(--muted); }
+@media (max-width: 860px) {
+  .top .inner, .fine { grid-template-columns: minmax(0, 1fr); }
 }
-.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-td.task { min-width: 220px; }
-.stmt { display: block; color: var(--muted); font-size: 0.85rem; max-width: 46ch; }
-.badge {
-  display: inline-block; padding: 1px 8px; border-radius: 999px;
-  font-size: 0.8rem; font-weight: 600; white-space: nowrap;
-}
-.badge::before { margin-right: 4px; }
-.s-pass { color: var(--pass-fg); background: var(--pass-bg); }
-.s-pass::before { content: "\2713"; }
-.s-fail { color: var(--fail-fg); background: var(--fail-bg); }
-.s-fail::before { content: "\2717"; }
-.s-timeout { color: var(--timeout-fg); background: var(--timeout-bg); }
-.s-timeout::before { content: "\23F1"; }
-.s-error { color: var(--error-fg); background: var(--error-bg); }
-.s-error::before { content: "!"; }
-.none { color: var(--muted); }
-.detail { display: block; color: var(--muted); font-size: 0.78rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.links { font-size: 0.8rem; }
-.links a + a { margin-left: 6px; }
-.empty { padding: 20px; border: 1px dashed var(--line); border-radius: 8px; color: var(--muted); }
-footer ol { padding-left: 20px; }
-footer li { margin-bottom: 6px; }
-@media (max-width: 640px) {
-  main { padding: 20px 12px 32px; }
-  dl.meta { grid-template-columns: 1fr; gap: 0; }
-  dl.meta dd { margin-bottom: 6px; }
-  th, td { padding: 6px 8px; }
+@media (max-width: 600px) {
+  table { font-size: 13px; }
+  th, td { padding: 8px 6px; }
+  td.barcell { min-width: 90px; }
+  .grid .stmt, .grid .detail, .grid .datecol { display: none; }
+  td.task, .grid td.cellwrap { min-width: 0; }
+  .grid .cellbox { padding: 6px 7px; }
+  .figs dd { font-size: 24px; }
+  dl.meta { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  dl.meta dd { margin-bottom: 8px; }
 }
 </style>
 </head>
 <body>
-<main>
-<header>
-  <h1>rewind report: {{ repo }}</h1>
-  <p class="sub">Generated {{ generated_at }}</p>
-  <dl class="meta">
-    <dt>Source</dt><dd>{{ source }}</dd>
-    <dt>Branch</dt><dd>{{ branch }}</dd>
-    <dt>Commit range</dt><dd><code>{{ commit_range }}</code></dd>
-    <dt>Commits scanned</dt><dd class="mono">{{ commits_scanned }}</dd>
-    <dt>Tasks</dt>
-    <dd>
-      {{ candidates }} candidates, {{ valid }} valid, {{ rejected }} rejected{% if pending %}, {{ pending }} not yet validated{% endif %}
-      {% if reasons %}
-      <ul class="reasons">
-        {% for reason, n in reasons %}<li>{{ reason }}: {{ n }}</li>{% endfor %}
-      </ul>
-      {% endif %}
-    </dd>
-    <dt>Runs included</dt>
-    <dd>{% if run_ids %}{% for r in run_ids %}<code>{{ r }}</code>{% if not loop.last %} {% endif %}{% endfor %}{% else %}none{% endif %}</dd>
-  </dl>
+
+<header class="band top">
+  <div class="inner">
+    <div>
+      <p class="kicker">rewind benchmark · {{ repo }}</p>
+      <h1>{{ headline }}</h1>
+    </div>
+    <dl class="figs">
+      <div><dt>Valid tasks</dt><dd>{{ valid }} <small>of {{ candidates }} mined</small></dd></div>
+      <div><dt>Rejected</dt><dd>{{ rejected }}{% if pending %} <small>{{ pending }} pending</small>{% endif %}</dd></div>
+      <div><dt>Fixes dated</dt><dd><small>{% if fix_dates %}<span class="nw">{{ fix_dates[0] }}</span> to <span class="nw">{{ fix_dates[1] }}</span>{% else %}{{ fix_span }}{% endif %}</small></dd></div>
+    </dl>
+    {% if harness %}
+    <p class="check">
+      {% if harness.ok %}<span class="ok"><b>Harness check passed.</b></span>{% else %}<span class="bad">Harness check failed: scores below can't be trusted.</span>{% endif %}
+      {% for name, frac, ok, expect in harness.checks %}<span>{{ name }} {{ frac }}{% if not ok %} ({{ expect }}){% endif %}</span>{% endfor %}
+    </p>
+    {% endif %}
+  </div>
 </header>
 
-<section>
-  <h2>Scoreboard</h2>
-  {% if not scoreboard %}
-  <p class="empty">No runs yet.</p>
-  {% else %}
-  <div class="wrap">
-  <table class="scoreboard">
-    <thead><tr>
-      <th>Agent</th><th class="num">Resolved</th><th class="num">Median duration (s)</th>
-      <th class="num">Timeouts</th><th class="num">Errors</th><th class="num">Cost (USD)</th><th class="num">Tokens</th>
-    </tr></thead>
-    <tbody>
-    {% for r in scoreboard %}
-      <tr>
-        <td><strong>{{ r.agent }}</strong></td>
-        <td class="num">{{ r.resolved_str }}</td>
-        <td class="num">{{ r.median_duration }}</td>
-        <td class="num">{{ r.timeouts }}</td>
-        <td class="num">{{ r.errors }}</td>
-        <td class="num">{{ r.cost }}</td>
-        <td class="num">{{ r.tokens }}</td>
-      </tr>
-    {% endfor %}
-    </tbody>
-  </table>
+<section class="band">
+  <div class="inner">
+    <h2>Standings</h2>
+    <p class="lede">Share of tasks each agent resolved: every fail-to-pass test now passes and no pass-to-pass test broke. oracle applies the real fix and noop changes nothing; they bound the scale.</p>
+    {% if not scoreboard %}
+    <p class="empty">No runs yet.</p>
+    {% else %}
+    <div class="scroll">
+    <table class="scoreboard">
+      <thead><tr>
+        <th>Agent</th><th class="num">Resolved</th><th>Share</th>
+        <th class="num">Median s</th><th class="num">Timeouts</th><th class="num">Errors</th><th class="num">Cost</th><th class="num">Tokens</th>
+      </tr></thead>
+      <tbody>
+      {% for r in scoreboard %}
+        <tr class="{% if r.builtin %}cal{% elif loop.first %}lead{% endif %}">
+          <td class="agent">{{ r.agent }}{% if r.builtin %}<span class="tag">calibration</span>{% endif %}</td>
+          <td class="num score">{{ r.resolved_str }}</td>
+          <td class="barcell"><div class="track" title="{{ r.resolved_str }}"><div class="fill" style="--w: {{ r.pct }}"></div></div></td>
+          <td class="num">{{ r.median_duration }}</td>
+          <td class="num">{{ r.timeouts }}</td>
+          <td class="num">{{ r.errors }}</td>
+          <td class="num">{{ r.cost }}</td>
+          <td class="num">{{ r.tokens }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    {% endif %}
   </div>
-  {% endif %}
 </section>
 
 {% if tasks %}
-<section>
-  <h2>Tasks</h2>
-  <div class="wrap">
-  <table class="tasks">
-    <thead><tr>
-      <th>Task</th><th>Fix date</th>
-      {% for a in agents %}<th>{{ a }}</th>{% endfor %}
-    </tr></thead>
-    <tbody>
-    {% for t in tasks %}
-      <tr>
-        <td class="task"><span class="mono">{{ t.task_id }}</span><span class="stmt" title="{{ t.statement }}">{{ t.statement }}</span></td>
-        <td class="num">{{ t.fix_date }}</td>
-        {% for c in t.cells %}
-        {% if c.status == "none" %}
-        <td><span class="none" title="not run">{{ c.label }}</span></td>
-        {% else %}
-        <td>
-          <span class="badge s-{{ c.status }}" title="{{ c.detail }}">{{ c.label }}</span>
-          <span class="detail">{{ c.detail }}</span>
-          {% if c.links %}<span class="links">{% for lk in c.links %}<a href="{{ lk.href }}">{{ lk.label }}</a>{% endfor %}</span>{% endif %}
-        </td>
-        {% endif %}
-        {% endfor %}
-      </tr>
-    {% endfor %}
-    </tbody>
-  </table>
+<section class="band">
+  <div class="inner">
+    <h2>Task by task</h2>
+    <p class="lede">Newest fix first. f2p counts the tests the real fix made pass; p2p the tests that already passed and must keep passing.</p>
+    <div class="scroll">
+    <table class="tasks grid" style="--n: {{ agents|length }}">
+      <colgroup><col class="c-task"><col class="c-date">{% for a in agents %}<col class="c-agent">{% endfor %}</colgroup>
+      <thead><tr>
+        <th>Task</th><th class="num datecol">Fix date</th>
+        {% for a in agents %}<th>{{ a }}</th>{% endfor %}
+      </tr></thead>
+      <tbody>
+      {% for t in tasks %}
+        <tr>
+          <td class="task"><span class="mono">{% set parts = t.task_id.split("__") %}{{ parts[0] }}{% if parts|length > 1 %}__<wbr>{{ parts[1:]|join("__") }}{% endif %}</span><span class="stmt" title="{{ t.statement }}">{{ t.statement }}</span></td>
+          <td class="num datecol">{{ t.fix_date }}</td>
+          {% for c in t.cells %}
+          {% if c.status == "none" %}
+          <td class="cellwrap"><span class="none" title="not run">{{ c.label }}</span></td>
+          {% else %}
+          <td class="cellwrap"><span class="cellbox c-{{ c.status }}">
+            <span class="badge s-{{ c.status }}" title="{{ c.detail }}">{{ c.label }}</span>
+            <span class="detail">{{ c.detail }}</span>
+            {% if c.links %}<span class="links">{% for lk in c.links %}<a href="{{ lk.href }}">{{ lk.label }}</a>{% endfor %}</span>{% endif %}
+          </span></td>
+          {% endif %}
+          {% endfor %}
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
   </div>
 </section>
 {% endif %}
 
-<footer>
-  <h2>Caveats</h2>
-  <ol>
-    {% for title, body in caveats %}
-    <li><strong>{{ title }}.</strong> {{ body | inline_code }}</li>
-    {% endfor %}
-  </ol>
+<footer class="band">
+  <div class="inner fine">
+    <div>
+      <h3>About this run</h3>
+      <dl class="meta">
+        <dt>Source</dt><dd>{{ source }}</dd>
+        <dt>Branch</dt><dd>{{ branch }}</dd>
+        <dt>Commit range</dt><dd><code>{{ commit_range }}</code></dd>
+        <dt>Commits scanned</dt><dd>{{ commits_scanned }}</dd>
+        <dt>Tasks</dt>
+        <dd>{{ candidates }} candidates, {{ valid }} valid, {{ rejected }} rejected{% if pending %}, {{ pending }} not yet validated{% endif %}
+          {% if reasons %}<ul class="reasons">{% for reason, n in reasons %}<li>{{ reason }}: {{ n }}</li>{% endfor %}</ul>{% endif %}
+        </dd>
+        <dt>Runs included</dt>
+        <dd>{% if run_ids %}{% for r in run_ids %}<code>{{ r }}</code>{% if not loop.last %} {% endif %}{% endfor %}{% else %}none{% endif %}</dd>
+        <dt>Generated</dt><dd>{{ generated_at }}</dd>
+      </dl>
+    </div>
+    <div>
+      <h3>Caveats</h3>
+      <ol class="caveats">
+        {% for title, body in caveats %}
+        <li><strong>{{ title }}.</strong> {{ body | inline_code }}</li>
+        {% endfor %}
+      </ol>
+    </div>
+  </div>
 </footer>
-</main>
 </body>
 </html>

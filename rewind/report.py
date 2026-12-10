@@ -93,6 +93,8 @@ class AgentRow:
     errors: int
     cost: str
     tokens: str
+    pct: float = 0.0  # resolved share 0-100, for the bar width
+    builtin: bool = False  # oracle/noop: calibration, not contestants
 
 
 def fraction(n: int, d: int) -> str:
@@ -162,6 +164,39 @@ def _links(run_dir: Path, r: Result, out_dir: Path) -> list[Link]:
     return links
 
 
+BUILTIN_AGENTS = ("oracle", "noop")
+
+
+def _headline(rows: list[AgentRow]) -> str:
+    """The finding, as the report's title."""
+    contestants = [r for r in rows if not r.builtin]
+    if contestants:
+        best = contestants[0]
+        head = f"{best.agent} resolved {best.resolved} of {best.total} tasks"
+        if len(contestants) > 1:
+            nxt = contestants[1]
+            head += f", {nxt.agent} {nxt.resolved} of {nxt.total}"
+        return head
+    if rows:
+        return "Harness check only: no agents under test yet"
+    return "No runs yet"
+
+
+def _harness_check(rows: list[AgentRow]) -> dict | None:
+    """oracle must resolve everything and noop nothing, or the scores can't be trusted."""
+    by = {r.agent: r for r in rows}
+    checks = []
+    if "oracle" in by:
+        r = by["oracle"]
+        checks.append(("oracle", r.resolved_str, r.resolved == r.total, "expected 100%"))
+    if "noop" in by:
+        r = by["noop"]
+        checks.append(("noop", r.resolved_str, r.resolved == 0, "expected 0%"))
+    if not checks:
+        return None
+    return {"ok": all(c[2] for c in checks), "checks": checks}
+
+
 def build_context(out_dir: Path) -> dict:
     try:
         meta: RepoMeta | None = RepoMeta.load()
@@ -198,9 +233,12 @@ def build_context(out_dir: Path) -> dict:
                 errors=statuses.count("error"),
                 cost=_known_sum([r.cost_usd for r in rs], lambda v: f"${v:,.2f}"),
                 tokens=_known_sum([r.tokens for r in rs], lambda v: f"{v:,}"),
+                pct=round(100 * resolved / len(rs), 1) if rs else 0.0,
+                builtin=a in BUILTIN_AGENTS,
             )
         )
-    rows.sort(key=lambda r: (-r.resolved, r.agent))
+    # contestants first (best first), then the calibration agents
+    rows.sort(key=lambda r: (r.builtin, -r.pct, -r.resolved, r.agent))
     agent_order = [r.agent for r in rows]
 
     # per-task table
@@ -223,7 +261,12 @@ def build_context(out_dir: Path) -> dict:
             cells.append(Cell(st, st, detail, _links(run_dir, r, out_dir)))
         task_rows.append(TaskRow(t.task_id, _fix_date(t.fix_date), _first_line(t.statement), cells))
 
+    fix_dates = sorted(_fix_date(t.fix_date) for t in reported if t.fix_date)
     return {
+        "headline": _headline(rows),
+        "harness": _harness_check(rows),
+        "fix_span": f"{fix_dates[0]} to {fix_dates[-1]}" if fix_dates else UNKNOWN,
+        "fix_dates": (fix_dates[0], fix_dates[-1]) if fix_dates else None,
         "repo": meta.repo if meta else UNKNOWN,
         "source": meta.source if meta else UNKNOWN,
         "branch": meta.branch if meta else UNKNOWN,
@@ -260,8 +303,13 @@ def _md_table(header: list[str], rows: list[list[str]], right: set[int] = frozen
 
 
 def render_markdown(ctx: dict) -> str:
-    L: list[str] = [f"# rewind report: {_md(ctx['repo'])}", ""]
+    L: list[str] = [f"# rewind report: {_md(ctx['repo'])}", "", f"**{_md(ctx['headline'])}**", ""]
+    if ctx["harness"]:
+        h = ctx["harness"]
+        parts = ", ".join(f"{n} {f}" + ("" if ok else f" ({e})") for n, f, ok, e in h["checks"])
+        L += [("Harness check passed: " if h["ok"] else "**Harness check FAILED, scores can't be trusted:** ") + parts, ""]
     L += [
+        f"- **Fixes dated:** {ctx['fix_span']}",
         f"- **Source:** {_md(ctx['source'])}",
         f"- **Branch:** {_md(ctx['branch'])}",
         f"- **Commit range:** `{ctx['commit_range']}`",
