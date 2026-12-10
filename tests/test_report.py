@@ -161,12 +161,12 @@ def test_scoreboard(state: Path):
     md = report.write_report()[0].read_text()
     rows = _scoreboard_rows(md)
     assert list(rows) == ["claude", "oracle", "noop"]  # contestants by share, then calibration agents
-    # agent, resolved, median, timeouts, errors, cost, tokens
-    assert rows["oracle"] == ["oracle", "3/3 (100%)", "2.0", "0", "0", "n/a", "n/a"]
+    # agent, resolved, tests fixed, median, timeouts, errors, cost, tokens
+    assert rows["oracle"] == ["oracle", "3/3 (100%)", "3/3 (100%)", "2.0", "0", "0", "n/a", "n/a"]
     assert rows["claude"] == [
-        "claude", "1/2 (50%)", "40.0", "0", "1", "$0.50 (1 of 2 known)", "1,000 (1 of 2 known)",
+        "claude", "1/2 (50%)", "1/2 (50%)", "40.0", "0", "1", "$0.50 (1 of 2 known)", "1,000 (1 of 2 known)",
     ]
-    assert rows["noop"] == ["noop", "0/3 (0%)", "1.0", "1", "0", "n/a", "n/a"]
+    assert rows["noop"] == ["noop", "0/3 (0%)", "0/3 (0%)", "1.0", "1", "0", "n/a", "n/a"]
 
 
 def test_every_percentage_has_counts(state: Path):

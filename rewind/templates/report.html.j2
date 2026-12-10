@@ -134,7 +134,7 @@ h3 { margin: 0 0 12px; font-size: 17px; }
 <section class="band">
   <div class="inner">
     <h2>Standings</h2>
-    <p class="lede">Share of tasks each agent resolved: every fail-to-pass test now passes and no pass-to-pass test broke. oracle applies the real fix and noop changes nothing; they bound the scale.</p>
+    <p class="lede">Share of tasks each agent resolved: every fail-to-pass test now passes and no pass-to-pass test broke. Tests fixed counts partial progress across all tasks. oracle applies the real fix and noop changes nothing; they bound the scale.</p>
     {% if not scoreboard %}
     <p class="empty">No runs yet.</p>
     {% else %}
@@ -142,7 +142,7 @@ h3 { margin: 0 0 12px; font-size: 17px; }
     <table class="scoreboard">
       <thead><tr>
         <th>Agent</th><th class="num">Resolved</th><th>Share</th>
-        <th class="num">Median s</th><th class="num">Timeouts</th><th class="num">Errors</th><th class="num">Cost</th><th class="num">Tokens</th>
+        <th class="num" title="fail-to-pass tests passed, across all tasks">Tests fixed</th><th class="num">Median s</th><th class="num">Timeouts</th><th class="num">Errors</th><th class="num">Cost</th><th class="num">Tokens</th>
       </tr></thead>
       <tbody>
       {% for r in scoreboard %}
@@ -150,6 +150,7 @@ h3 { margin: 0 0 12px; font-size: 17px; }
           <td class="agent">{{ r.agent }}{% if r.builtin %}<span class="tag">calibration</span>{% endif %}</td>
           <td class="num score">{{ r.resolved_str }}</td>
           <td class="barcell"><div class="track" title="{{ r.resolved_str }}"><div class="fill" style="--w: {{ r.pct }}"></div></div></td>
+          <td class="num">{{ r.tests_fixed }}</td>
           <td class="num">{{ r.median_duration }}</td>
           <td class="num">{{ r.timeouts }}</td>
           <td class="num">{{ r.errors }}</td>

@@ -98,6 +98,7 @@ class AgentRow:
     errors: int
     cost: str
     tokens: str
+    tests_fixed: str = ""  # fail_to_pass tests passed across tasks, e.g. "167/192 (87%)"
     pct: float = 0.0  # resolved share 0-100, for the bar width
     builtin: bool = False  # oracle/noop: calibration, not contestants
 
@@ -233,6 +234,7 @@ def build_context(out_dir: Path) -> dict:
                 resolved=resolved,
                 total=len(rs),
                 resolved_str=fraction(resolved, len(rs)),
+                tests_fixed=fraction(sum(r.f2p_passed for r in rs), sum(r.f2p_total for r in rs)),
                 median_duration=f"{statistics.median(r.duration_s for r in rs):.1f}" if rs else NOT_RUN,
                 timeouts=statuses.count("timeout"),
                 errors=statuses.count("error"),
@@ -337,12 +339,12 @@ def render_markdown(ctx: dict) -> str:
         L += ["No runs yet.", ""]
     else:
         L += _md_table(
-            ["Agent", "Resolved", "Median duration (s)", "Timeouts", "Errors", "Cost (USD)", "Tokens"],
+            ["Agent", "Resolved", "Tests fixed", "Median duration (s)", "Timeouts", "Errors", "Cost (USD)", "Tokens"],
             [
-                [_md(r.agent), r.resolved_str, r.median_duration, str(r.timeouts), str(r.errors), r.cost, r.tokens]
+                [_md(r.agent), r.resolved_str, r.tests_fixed, r.median_duration, str(r.timeouts), str(r.errors), r.cost, r.tokens]
                 for r in ctx["scoreboard"]
             ],
-            right={1, 2, 3, 4, 5, 6},
+            right={1, 2, 3, 4, 5, 6, 7},
         )
         L.append("")
 
