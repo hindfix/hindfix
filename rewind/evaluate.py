@@ -28,7 +28,9 @@ from .sandbox import (
     host_git,
     init_single_commit,
     overlay_files,
+    host_dir,
     reap_workspace,
+    write_fresh,
 )
 from .validate import PASSED, SideFailed, _exists_at, install, run_tests
 
@@ -87,7 +89,7 @@ def capture_patch(ws, base_sha: str, profile: LanguageProfile, task_files: list[
             if profile.is_config_file(p):
                 cap.flags.append(f"touched:{p}")
     if keep:
-        out = ws.task_dir / "model.patch"
+        out = host_dir(ws) / "model.patch"  # not in /task: the container can write there
         r = host_git(ws.workspace, "diff", "--cached", "--binary", "--no-renames", f"--output={out}",
                      base_sha, "--", *keep)
         if r.returncode != 0:
@@ -119,9 +121,10 @@ def run_agent_phase(
         base_sha = _head(ws)  # recorded before the agent can touch .git
         install(sb, ws, cfg, log.child("setup"))  # raises SideFailed
         if hints:
-            ws.prompt_file.write_text(render_hints_prompt(task, ws.agent_path, build_hints(task, repo, cfg.profile)))
+            prompt = render_hints_prompt(task, ws.agent_path, build_hints(task, repo, cfg.profile))
         else:
-            ws.prompt_file.write_text(render_prompt(task, ws))
+            prompt = render_prompt(task, ws)
+        write_fresh(ws.prompt_file, prompt.encode())
         outcome = agent.act(sb, ws, task)
         reaped = sb.reap(ws)  # nothing may keep running past the agent phase
         cap = capture_patch(ws, base_sha, cfg.profile, task.test_files)
@@ -141,8 +144,8 @@ def evaluate_patch(sb: Sandbox, repo: Path, task: Task, patch: bytes, cfg: RepoC
         export_tree(repo, task.base_commit, ws.workspace)
         init_single_commit(ws.workspace)
         if patch.strip():
-            pfile = ws.task_dir / "model.patch"
-            pfile.write_bytes(patch)
+            pfile = host_dir(ws) / "model.patch"
+            write_fresh(pfile, patch)
             r = host_git(ws.workspace, "apply", "--whitespace=nowarn", str(pfile))
             log.note(f"eval apply patch: exit {r.returncode} {r.stderr.decode(errors='replace').strip()}")
             if r.returncode != 0:

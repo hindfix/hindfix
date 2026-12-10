@@ -173,3 +173,36 @@ def test_agent_git_config_stays_in_container(sb, tmp_path):
         cap = capture_patch(ws, base, PYTHON, [])
         assert b"x = 1" in cap.patch
     assert not host_marker.exists()
+
+
+def test_container_filesystem_is_read_only_outside_mounts(sb):
+    with sb.workspace() as ws:
+        env = sb.env(ws)
+        r = sb.run("for d in /workspace /task /venv /home/rewind /tmp /pip-cache; do touch $d/.w || echo BAD $d; done; "
+                   "touch /opt/x 2>/dev/null && echo BAD /opt; touch /usr/local/bin/x 2>/dev/null && echo BAD /usr; echo done",
+                   ws.workspace, env, timeout=30)
+        assert r.stdout.strip() == "done", r.stdout + r.stderr
+
+
+def test_captured_patch_is_written_outside_the_container(sb, tmp_path):
+    """The patch file lives in a folder the container never mounts."""
+    import sys
+    sys.path.insert(0, str(Path(__file__).parent))
+    from make_toy_repo import make_toy_repo
+    from rewind.evaluate import _head, capture_patch
+    from rewind.models import PYTHON
+    from rewind.sandbox import export_tree, host_dir, init_single_commit
+
+    repo = tmp_path / "toy"
+    make_toy_repo(repo)
+    with sb.workspace() as ws:
+        export_tree(repo, "HEAD", ws.workspace)
+        init_single_commit(ws.workspace)
+        base = _head(ws)
+        r = sb.run("printf 'x = 1\\n' >> toymath/core.py; ls -A /task", ws.workspace, sb.env(ws), timeout=30)
+        cap = capture_patch(ws, base, PYTHON, [])
+        assert b"x = 1" in cap.patch
+        assert (host_dir(ws) / "model.patch").is_file()
+        assert not (ws.task_dir / "model.patch").exists()
+        seen = sb.run("ls -A /task; ls -A / | grep -c host || true", ws.workspace, sb.env(ws), timeout=30).stdout
+        assert "model.patch" not in seen

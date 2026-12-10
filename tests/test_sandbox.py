@@ -361,3 +361,48 @@ def test_sweep_removes_only_dead_owners(tmp_path, monkeypatch):
     removed = sweep_stale_workspaces()
     assert sorted(p.name for p in removed) == ["rewind-ws-gone", "rewind-ws-old"]
     assert live.exists() and not gone.exists() and not legacy.exists()
+
+
+def test_write_fresh_and_read_untrusted_never_follow_links(tmp_path):
+    from rewind.sandbox import read_untrusted, write_fresh
+
+    outside = tmp_path / "outside.txt"
+    outside.write_text("keep me")
+    d = tmp_path / "task"
+    d.mkdir()
+    link = d / "model.patch"
+    link.symlink_to(outside)
+
+    assert read_untrusted(link) is None  # a link is not read
+    write_fresh(link, b"patch")  # the link is replaced, not written through
+    assert outside.read_text() == "keep me"
+    assert not link.is_symlink() and link.read_bytes() == b"patch"
+    assert read_untrusted(link) == b"patch"
+    assert read_untrusted(d) is None and read_untrusted(d / "missing") is None
+    assert read_untrusted(link, max_bytes=2) is None  # oversized
+
+
+def test_parse_junit_ignores_a_link(tmp_path):
+    from rewind.validate import parse_junit
+
+    real = tmp_path / "real.xml"
+    real.write_text('<testsuite><testcase classname="t" name="a"/></testsuite>')
+    assert parse_junit(real) == {"t::a": "passed"}
+    link = tmp_path / "junit.xml"
+    link.symlink_to(real)
+    assert parse_junit(link) == {}
+
+
+def test_rmtree_does_not_chmod_link_targets(tmp_path):
+    from rewind.sandbox import _force_rmtree
+
+    outside = tmp_path / "outside.txt"
+    outside.write_text("x")
+    outside.chmod(0o400)
+    root = tmp_path / "ws"
+    (root / "locked").mkdir(parents=True)
+    (root / "locked" / "link").symlink_to(outside)
+    (root / "locked").chmod(0o500)  # removal fails first, the error handler steps in
+    _force_rmtree(root)
+    assert not root.exists()
+    assert outside.read_text() == "x" and (outside.stat().st_mode & 0o777) == 0o400

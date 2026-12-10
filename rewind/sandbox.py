@@ -310,6 +310,45 @@ def init_single_commit(dest: Path) -> None:
     shutil.copytree(dest / ".git", trusted, symlinks=True)
 
 
+def host_dir(ws: Workspace) -> Path:
+    """A directory in the workspace root that is never mounted into a
+    container: for files only rewind may write (the captured patch)."""
+    d = ws.root / ".host"
+    d.mkdir(exist_ok=True)
+    return d
+
+
+def write_fresh(path: Path, data: bytes) -> None:
+    """Write a new regular file at `path`, replacing whatever is there without
+    following it: a symlink left at `path` is removed, never written through."""
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(path)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+
+
+def read_untrusted(path: Path, max_bytes: int = 64 * 1024 * 1024) -> bytes | None:
+    """Read a file that code inside a workspace may have written. Only a
+    regular file of at most max_bytes is read; a symlink, device, directory,
+    missing or oversized file gives None."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
+            return None
+        chunks, left = [], max_bytes
+        while left > 0 and (chunk := os.read(fd, min(left, 1 << 20))):
+            chunks.append(chunk)
+            left -= len(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
 def trusted_git_dir(dest: Path) -> Path:
     """Where rewind keeps its copy of dest/.git: dest's sibling, never mounted
     into a container."""
@@ -598,7 +637,9 @@ class DockerSandbox(Sandbox):
             args = ["run", "-d", "--rm", "--init", "--name", name, "--hostname", "rewind",
                     "--network", self.network,
                     "--label", f"rewind.owner={os.getpid()}", "--label", f"rewind.root={root}",
-                    "--cap-drop", "ALL", "--security-opt", "no-new-privileges"]
+                    "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                    # only the mounted workspace pieces are writable
+                    "--read-only", "--tmpfs", "/run", "--tmpfs", "/var/tmp"]
             if self.memory:
                 args += ["--memory", str(self.memory)]
             if self.cpus:
@@ -719,8 +760,11 @@ def _force_rmtree(path: Path) -> None:
     def on_error(func, p, _exc) -> None:  # noqa: ANN001
         # Make the entry and its parent writable, then retry once.
         for q in (os.path.dirname(p), p):
-            with contextlib.suppress(OSError):
-                os.chmod(q, os.lstat(q).st_mode | stat.S_IRWXU)
+            with contextlib.suppress(OSError, NotImplementedError):
+                mode = os.lstat(q).st_mode
+                if stat.S_ISLNK(mode):
+                    continue  # never change what a link points at
+                os.chmod(q, mode | stat.S_IRWXU)
         with contextlib.suppress(OSError):
             func(p)
 

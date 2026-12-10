@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .models import AgentConfig, Config, Task, clean_statement
-from .sandbox import RunResult, Sandbox, Workspace
+from .sandbox import RunResult, Sandbox, Workspace, write_fresh
 
 PROMPT_TEMPLATE = """You are in a Python repository at {workspace}. A bug has been reported:
 ---
@@ -70,7 +70,7 @@ class OracleAgent(Agent):
 
     def act(self, sb: Sandbox, ws: Workspace, task: Task) -> AgentOutcome:
         patch = ws.task_dir / "gold.patch"
-        patch.write_text(task.gold_patch)
+        write_fresh(patch, task.gold_patch.encode())
         r = sb.run(f"git apply --whitespace=nowarn {shlex.quote(str(patch))}", ws.workspace, sb.env(ws), timeout=120)
         return AgentOutcome(
             exit_code=r.exit_code,

@@ -32,7 +32,8 @@ from .models import (
     RepoConfig,
     Task,
 )
-from .sandbox import RunResult, Sandbox, Workspace, default_sandbox, export_tree, init_single_commit, overlay_files
+from .sandbox import (RunResult, Sandbox, Workspace, default_sandbox, export_tree, init_single_commit,
+                      overlay_files, read_untrusted)
 
 PASSED = "passed"
 
@@ -43,10 +44,12 @@ PASSED = "passed"
 def parse_junit(path: Path) -> dict[str, str]:
     """Map test id (`classname::name`) -> passed | failed | error | skipped.
     A missing or unparseable file yields {} (every test counts as not passing)."""
-    if not path.exists():
+    # the file is written by the test process, i.e. possibly by code under test
+    data = read_untrusted(path)
+    if data is None:
         return {}
     try:
-        root = ET.parse(path).getroot()
+        root = ET.fromstring(data)
     except ET.ParseError:
         return {}
     outcomes: dict[str, str] = {}

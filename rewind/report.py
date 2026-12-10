@@ -63,8 +63,10 @@ SANDBOX_LOCAL = (
 SANDBOX_DOCKER = (
     "Agents ran in a container per task, as an unprivileged user with no capabilities, seeing only the "
     "workspace, the prompt, its venv and a throwaway HOME: not the host, not rewind's task files or the "
-    "real fix. The network stays open (agents call their APIs), and the agent's own source changes still "
-    "run inside the test process, as they must."
+    "real fix. The network stays open, because agents call their APIs: an agent could still download a "
+    "public repository's later history, and rewind does not prevent that (set `network = \"none\"` for "
+    "agents that work offline). The agent's own source changes run inside the test process, as they must, "
+    "so a patch that tampers with test reporting is possible in principle; patches are kept for inspection."
 )
 
 

@@ -119,6 +119,20 @@ deleted. It does not confine the filesystem or network: agents run as you, so
 an agent that goes looking can find rewind's working directory, with the task
 files and the real fix. Fine for agents you trust to try honestly.
 
+Limits of the docker backend, by design:
+
+- The network stays open, because agents call their APIs. An agent could
+  download a public repository's later history, fix included; rewind does not
+  prevent that. Set `network = "none"` for agents that work offline.
+- The agent's source changes run inside the test process, as they must, so a
+  patch could in principle tamper with test reporting. Every patch is kept in
+  the run folder for inspection, and changes to packaging config are flagged.
+
+Host-side code treats everything in a mounted folder as untrusted: it never
+writes or reads through a symlink there, keeps the captured patch and its own
+git metadata outside the mounts, and deletes workspaces without touching
+anything a link points at. The container's root filesystem is read-only.
+
 On both, a model patch can't change how tests run: test files and test-harness
 files (`conftest.py`, `pytest.ini`, `tox.ini`, `sitecustomize.py`, `*.pth`) are
 dropped from it, the fix commit's tests are restored after install, and scoring
