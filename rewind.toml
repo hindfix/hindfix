@@ -57,24 +57,3 @@ env = [
 ]
 home = "host"
 timeout_s = 900
-
-# Same as `claude` on Opus 5.5, for a model comparison. Higher per-task cap: Opus costs more per token.
-[agents.claude-opus]
-setup = []
-cmd = '''claude -p "$(cat "$REWIND_PROMPT_FILE")" \
-  --model claude-opus-5-5 --effort medium \
-  --safe-mode --strict-mcp-config --setting-sources local \
-  --tools "Read,Edit,Write,Bash,Glob,Grep" --allowedTools "Read,Edit,Write,Bash,Glob,Grep" \
-  --disallowedTools "mcp__*" \
-  --permission-mode acceptEdits --permission-prompts none \
-  --no-session-persistence --output-format json --max-budget-usd 3 < /dev/null'''
-env = [
-  "CLAUDE_CODE_OAUTH_TOKEN",
-  "DISABLE_AUTOUPDATER=1",
-  "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
-  "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
-  "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1",
-  "BASH_DEFAULT_TIMEOUT_MS=300000",
-]
-home = "host"
-timeout_s = 900
