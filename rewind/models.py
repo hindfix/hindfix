@@ -244,6 +244,19 @@ class Result:
         return cls(**{k: v for k, v in d.items() if k in names})
 
 
+# Run directory layout (written by evaluate, read by report):
+#   .rewind/runs/<run_id>/results.jsonl          one Result per line
+#   .rewind/runs/<run_id>/patches/<task_id>__<agent>.diff
+#   .rewind/runs/<run_id>/logs/<task_id>__<agent>.log      agent stdout+stderr
+#   .rewind/runs/<run_id>/logs/<task_id>__<agent>.eval.log evaluation output
+# run_id = UTC timestamp "YYYYmmddTHHMMSSZ", so runs sort chronologically.
+# Result.patch_path / log_path are relative to the run directory.
+
+
+def run_artifact_name(task_id: str, agent: str) -> str:
+    return f"{task_id}__{agent}"
+
+
 def load_results(run_dir: Path) -> list[Result]:
     p = run_dir / "results.jsonl"
     if not p.exists():
