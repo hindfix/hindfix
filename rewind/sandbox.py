@@ -106,9 +106,11 @@ class Sandbox(abc.ABC):
         return reap_workspace(ws)
 
     @abc.abstractmethod
-    def workspace(self, image_setup: Sequence[str] = ()) -> contextlib.AbstractContextManager[Workspace]:
+    def workspace(self, image_setup: Sequence[str] = (), trusted: bool = False) -> contextlib.AbstractContextManager[Workspace]:
         """Context manager: create a fresh workspace root (layout above) and
-        delete it entirely on exit, even on error."""
+        delete it entirely on exit, even on error. `trusted` workspaces run only
+        the repo's own commits (validation), never agent code; backends may
+        share state such as the pip cache with them only."""
 
     @abc.abstractmethod
     def create_venv(self, ws: Workspace, python: str) -> RunResult:
@@ -298,6 +300,21 @@ def init_single_commit(dest: Path) -> None:
     (info / "exclude").write_text("\n".join(_EXCLUDES) + "\n")
     g("add", "-A")
     g("commit", "-q", "--no-verify", "--allow-empty", "-m", "base")
+    # rewind's own copy of the repo metadata, beside (not inside) the workspace.
+    # Host-side git uses it, so nothing an agent writes into workspace/.git
+    # (config with fsmonitor/filter/textconv commands, a rewritten history)
+    # is ever read on the host.
+    trusted = trusted_git_dir(dest)
+    if trusted.exists():
+        _force_rmtree(trusted)
+    shutil.copytree(dest / ".git", trusted, symlinks=True)
+
+
+def trusted_git_dir(dest: Path) -> Path:
+    """Where rewind keeps its copy of dest/.git: dest's sibling, never mounted
+    into a container."""
+    dest = Path(dest)
+    return dest.parent / f".{dest.name}.git"
 
 
 def host_git(dest: Path, *args: str, timeout: float = 300) -> subprocess.CompletedProcess:
@@ -305,9 +322,14 @@ def host_git(dest: Path, *args: str, timeout: float = 300) -> subprocess.Complet
     Used for steps the agent must not influence: patch capture and integrity
     checks. A `git` the agent planted on PATH (e.g. in the venv) is not used."""
     exe = shutil.which("git", path=os.environ.get("PATH", ":".join(SYSTEM_PATH))) or "/usr/bin/git"
+    trusted = trusted_git_dir(dest)
+    where = ["-C", str(dest)]
+    if trusted.is_dir():  # never read the agent-writable dest/.git
+        where += ["--git-dir", str(trusted), "--work-tree", str(dest)]
     return subprocess.run(
         [exe, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
-         "-c", "user.name=rewind", "-c", "user.email=rewind@localhost", "-C", str(dest), *args],
+         "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
+         "-c", "user.name=rewind", "-c", "user.email=rewind@localhost", *where, *args],
         env=_isolated_git_env(), capture_output=True, timeout=timeout,
     )
 
@@ -541,7 +563,7 @@ class DockerSandbox(Sandbox):
     # ------------------------------------------------------------ workspace
 
     @contextlib.contextmanager
-    def _workspace(self, image_setup: Sequence[str]) -> Iterator[Workspace]:
+    def _workspace(self, image_setup: Sequence[str], trusted: bool) -> Iterator[Workspace]:
         if self._active:
             raise RuntimeError("a workspace is already open on this sandbox (one at a time)")
         from .images import agent_image
@@ -558,6 +580,13 @@ class DockerSandbox(Sandbox):
             for name in CONTAINER_PATHS:
                 (root / name).mkdir()
             pip_cache = _pip_cache_dir()
+            if not trusted:
+                # Agent code runs here (in the agent phase, or as the patch under
+                # test): give it a private copy so nothing it writes into the cache
+                # reaches another task's install.
+                private = root / ".pip-cache"
+                shutil.copytree(pip_cache, private, symlinks=True)
+                pip_cache = private
             self._maps = sorted(
                 [(str(root / name), cpath) for name, cpath in CONTAINER_PATHS.items()]
                 + [(str(pip_cache), CONTAINER_PIP_CACHE)],
@@ -592,8 +621,8 @@ class DockerSandbox(Sandbox):
                 _force_rmtree(root)
             self._active = False
 
-    def workspace(self, image_setup: Sequence[str] = ()) -> contextlib.AbstractContextManager[Workspace]:
-        return self._workspace(image_setup)
+    def workspace(self, image_setup: Sequence[str] = (), trusted: bool = False) -> contextlib.AbstractContextManager[Workspace]:
+        return self._workspace(image_setup, trusted)
 
     # ------------------------------------------------------------ venv
 
@@ -622,7 +651,7 @@ class DockerSandbox(Sandbox):
             "HOME": str(ws.home),
             "USER": "rewind",
             "LOGNAME": "rewind",
-            "PIP_CACHE_DIR": str(_pip_cache_dir()),
+            "PIP_CACHE_DIR": CONTAINER_PIP_CACHE,  # shared (trusted) or a private copy
             "PIP_DISABLE_PIP_VERSION_CHECK": "1",
             "PYTHONDONTWRITEBYTECODE": "1",
             "LANG": "C.UTF-8",
@@ -864,8 +893,8 @@ class LocalSandbox(Sandbox):
                 _force_rmtree(root)
             self._active = False
 
-    def workspace(self, image_setup: Sequence[str] = ()) -> contextlib.AbstractContextManager[Workspace]:
-        return self._workspace()  # local backend: agents run their own setup
+    def workspace(self, image_setup: Sequence[str] = (), trusted: bool = False) -> contextlib.AbstractContextManager[Workspace]:
+        return self._workspace()  # local backend: agents run their own setup; no isolation to vary
 
     # ------------------------------------------------------------ venv
 

@@ -129,7 +129,7 @@ def run_side(sb: Sandbox, repo: Path, task: Task, side: str, cfg: RepoConfig, fi
     out = SideOutcome()
     # Same shape as evaluation: tree + one-commit .git, install, then (side A)
     # the fix-commit test files, so validate and evaluate see the same thing.
-    with sb.workspace() as ws:
+    with sb.workspace(trusted=True) as ws:  # only the repo's own commits run here
         export_tree(repo, task.fix_commit if side == "B" else task.base_commit, ws.workspace)
         init_single_commit(ws.workspace)
         env = install(sb, ws, cfg, log.child(side))

@@ -1,5 +1,6 @@
 """Adversarial agents from the security review. None of them fixes the bug,
 so none may score as resolved. Real installs and subprocesses (toy repo)."""
+import subprocess
 import os
 import time
 
@@ -119,3 +120,45 @@ def test_agent_name_must_be_safe():
 
     with pytest.raises(ValueError, match="letters, digits"):
         get_agent("../evil", Config(agents={"../evil": AgentConfig(name="../evil", cmd="true")}))
+
+
+def test_agent_git_config_never_runs_on_host(toy_repo, tmp_path):
+    """An agent owns workspace/.git: commands planted in its config or attributes
+    (fsmonitor, textconv, filter drivers) must not run when rewind captures the
+    patch with host git, and a rewritten history must not move the base."""
+    from rewind.evaluate import _head, capture_patch
+    from rewind.models import PYTHON
+    from rewind.sandbox import Workspace, export_tree, host_git, init_single_commit
+
+    root = tmp_path / "ws"
+    ws = Workspace(root=root, workspace=root / "workspace", venv=root / "venv", task_dir=root / "task", home=root / "home")
+    for d in (ws.workspace, ws.task_dir):
+        d.mkdir(parents=True)
+    export_tree(toy_repo, "HEAD", ws.workspace)
+    init_single_commit(ws.workspace)
+    base = _head(ws)
+
+    # the agent also rewrites its own history (before planting the config,
+    # so the markers below can only come from rewind's own git calls)
+    subprocess.run(["git", "-C", str(ws.workspace), "-c", "user.name=a", "-c", "user.email=a@b",
+                    "commit", "-qam", "agent", "--allow-empty"], check=True, capture_output=True)
+
+    markers = {k: tmp_path / f"marker-{k}" for k in ("fsmonitor", "textconv", "filter")}
+    cfg = ws.workspace / ".git" / "config"
+    cfg.write_text(cfg.read_text() + f"""
+[core]
+\tfsmonitor = "touch {markers['fsmonitor']}; false"
+[diff "x"]
+\ttextconv = "touch {markers['textconv']}; cat"
+[filter "x"]
+\tclean = "touch {markers['filter']}; cat"
+""")
+    (ws.workspace / ".gitattributes").write_text("* diff=x filter=x\n")
+    core = ws.workspace / "toymath" / "core.py"
+    core.write_text(core.read_text() + "\n# edit\n")
+
+    cap = capture_patch(ws, base, PYTHON, [])
+    assert [k for k, m in markers.items() if m.exists()] == []
+    assert b"toymath/core.py" in cap.patch and b"# edit" in cap.patch
+    assert _head(ws) == base  # rewind's HEAD is untouched by the agent's commit
+    assert host_git(ws.workspace, "rev-list", "--count", "HEAD").stdout.strip() == b"1"

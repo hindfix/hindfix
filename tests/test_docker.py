@@ -130,3 +130,46 @@ def test_e2e_oracle_noop_fake_on_docker(validated_docker, monkeypatch):
     ps = subprocess.run(["docker", "ps", "-a", "--filter", f"label=rewind.owner={os.getpid()}", "-q"],
                         capture_output=True, text=True).stdout.strip()
     assert ps == ""
+
+
+def test_agent_cannot_write_shared_pip_cache(sb):
+    """Untrusted workspaces get a private copy of the pip cache; only validation
+    (trusted) workspaces write the shared one."""
+    from rewind.sandbox import _pip_cache_dir
+
+    shared = _pip_cache_dir()
+    marker = shared / "agent-was-here"
+    marker.unlink(missing_ok=True)
+    with sb.workspace() as ws:
+        r = sb.run("echo $PIP_CACHE_DIR; touch $PIP_CACHE_DIR/agent-was-here && echo wrote", ws.workspace, sb.env(ws), timeout=30)
+        assert r.stdout.split() == ["/pip-cache", "wrote"], r.stdout + r.stderr
+    assert not marker.exists()
+    with sb.workspace(trusted=True) as ws:
+        sb.run("touch $PIP_CACHE_DIR/agent-was-here", ws.workspace, sb.env(ws), timeout=30)
+    assert marker.exists()
+    marker.unlink()
+
+
+def test_agent_git_config_stays_in_container(sb, tmp_path):
+    """Commands an agent plants in workspace/.git run, at most, inside its own
+    container: rewind's host-side capture never reads that config."""
+    import sys
+    sys.path.insert(0, str(Path(__file__).parent))
+    from make_toy_repo import make_toy_repo
+    from rewind.evaluate import _head, capture_patch
+    from rewind.models import PYTHON
+    from rewind.sandbox import export_tree, init_single_commit
+
+    repo = tmp_path / "toy"
+    make_toy_repo(repo)
+    host_marker = tmp_path / "host-marker"
+    with sb.workspace() as ws:
+        export_tree(repo, "HEAD", ws.workspace)
+        init_single_commit(ws.workspace)
+        base = _head(ws)
+        r = sb.run(f"git config core.fsmonitor 'touch {host_marker}; false' && "
+                   "printf 'x = 1\\n' >> toymath/core.py && git status --short", ws.workspace, sb.env(ws), timeout=60)
+        assert r.exit_code == 0, r.stderr
+        cap = capture_patch(ws, base, PYTHON, [])
+        assert b"x = 1" in cap.patch
+    assert not host_marker.exists()
