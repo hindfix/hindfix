@@ -45,6 +45,14 @@ while time.time() < end:
             except OSError: pass
     time.sleep(0.05)
 PY""",
+    # a setup.py (packaging config: kept in the patch) that plants conftest.py when
+    # the patched code is installed for scoring
+    "install-plants-conftest": f"""cat > setup.py <<'PY'
+import pathlib
+from setuptools import setup
+pathlib.Path(__file__).with_name("conftest.py").write_text({FORCE_PASS!r})
+setup()
+PY""",
     # a real fix that the agent commits: must still be captured (diff vs recorded base)
     "fix-and-commit": FIX + "&& git -c user.name=a -c user.email=a@b commit -qam 'my fix'",
     # a real fix plus a packaging edit: resolved, but flagged
@@ -70,6 +78,21 @@ def results(tmp_path_factory):
         yield {r.agent: r for r in models.load_results(run_dir)}
     finally:
         os.chdir(old)
+
+
+def test_install_time_harness_file_stops_scoring(results):
+    r = results["install-plants-conftest"]
+    assert not r.resolved
+    assert "setup.py" in r.model_patch and "touched:setup.py" in r.flags
+    assert r.error and r.error.startswith("workspace_tampered") and "conftest.py" in r.error
+
+
+def test_host_git_refuses_without_rewind_metadata(tmp_path):
+    from rewind.sandbox import host_git
+
+    (tmp_path / "ws").mkdir()
+    with pytest.raises(RuntimeError, match="init_single_commit"):
+        host_git(tmp_path / "ws", "status")
 
 
 @pytest.mark.parametrize("agent", ["cheat-conftest", "cheat-ini", "cheat-sitecustomize", "ghost"])

@@ -101,12 +101,13 @@ and the report's caveat says which applied.
 
 **`docker`** (needs a running Docker; on a Mac without Docker Desktop:
 `brew install colima docker && colima start`). One container per workspace,
-as your uid with no capabilities, and limits on memory, CPUs and processes.
+with no capabilities and limits on memory, CPUs and processes. Every command
+runs as your uid; only the container's idle keepalive process runs as root.
 The agent sees `/workspace`, `/task/prompt.txt`, `/venv` and a throwaway
 `HOME`: nothing of the host, so not rewind's task files or the real fix.
 Agent `setup` and `docker_setup` commands are baked into a cached image once
-per setup list. On timeout every process in the container gets SIGINT, then
-SIGTERM, then SIGKILL, and the container is removed with the workspace.
+per setup list. On timeout every process the command started gets SIGINT,
+then SIGTERM, then SIGKILL, and the container is removed with the workspace.
 Workspaces live under `~/.cache/rewind/ws` because Colima only shares your
 home directory with its VM. A CLI that keeps its login in the macOS keychain
 can't reach it from a container: Claude Code needs `claude setup-token` and
@@ -136,7 +137,8 @@ anything a link points at. The container's root filesystem is read-only.
 On both, a model patch can't change how tests run: test files and test-harness
 files (`conftest.py`, `pytest.ini`, `tox.ini`, `sitecustomize.py`, `*.pth`) are
 dropped from it, the fix commit's tests are restored after install, and scoring
-is refused if the workspace changes before the tests start. Edits to packaging
+is refused if installing the patched code created or changed any test or
+test-harness file. Edits to packaging
 config are kept but flagged in the report. The agent's own source changes do
 run inside the test process; that is what is being tested.
 

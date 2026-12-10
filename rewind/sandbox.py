@@ -362,9 +362,10 @@ def host_git(dest: Path, *args: str, timeout: float = 300) -> subprocess.Complet
     checks. A `git` the agent planted on PATH (e.g. in the venv) is not used."""
     exe = shutil.which("git", path=os.environ.get("PATH", ":".join(SYSTEM_PATH))) or "/usr/bin/git"
     trusted = trusted_git_dir(dest)
-    where = ["-C", str(dest)]
-    if trusted.is_dir():  # never read the agent-writable dest/.git
-        where += ["--git-dir", str(trusted), "--work-tree", str(dest)]
+    if not trusted.is_dir():
+        # never fall back to dest/.git: code in the workspace can write it
+        raise RuntimeError(f"no rewind git metadata for {dest}: call init_single_commit first")
+    where = ["-C", str(dest), "--git-dir", str(trusted), "--work-tree", str(dest)]
     return subprocess.run(
         [exe, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
          "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
@@ -373,7 +374,22 @@ def host_git(dest: Path, *args: str, timeout: float = 300) -> subprocess.Complet
     )
 
 
-def reap_workspace(ws: Workspace) -> list[int]:
+def _rewind_started_pids() -> set[int]:
+    """Pids of processes started through a rewind sandbox (they carry a
+    REWIND_WS_TOKEN in their environment)."""
+    flags = ["-axwwE"] if sys.platform == "darwin" else ["axeww"]
+    pids: set[int] = set()
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        ps = subprocess.run(["ps", *flags, "-o", "pid=,command="], capture_output=True,
+                            text=True, errors="replace", timeout=30)
+        for line in ps.stdout.splitlines():
+            if "REWIND_WS_TOKEN=" in line:
+                with contextlib.suppress(ValueError, IndexError):
+                    pids.add(int(line.split(None, 1)[0]))
+    return pids
+
+
+def reap_workspace(ws: Workspace, only_rewind_started: bool = False) -> list[int]:
     """Kill every process that still belongs to `ws`: carries its token in
     its environment, or has a file or cwd under ws.root. Catches processes
     that left their process group (setsid, double fork). A process that both
@@ -395,6 +411,10 @@ def reap_workspace(ws: Workspace) -> list[int]:
             out = subprocess.run([lsof, "-t", "+D", str(ws.root)], capture_output=True,
                                  text=True, timeout=60)
             pids.update(int(p) for p in out.stdout.split() if p.isdigit())
+    if only_rewind_started:
+        # e.g. the stale sweep: a terminal or editor the user left open in the
+        # folder is not ours to kill
+        pids &= _rewind_started_pids()
     pids.discard(os.getpid())
     for pid in pids:
         with contextlib.suppress(ProcessLookupError, PermissionError):
@@ -432,7 +452,8 @@ def sweep_stale_workspaces(max_age_s: float = 3600) -> list[Path]:
         except (OSError, ValueError):
             continue
         if stale:
-            reap_workspace(Workspace(root, root / "workspace", root / "venv", root / "task", root / "home"))
+            reap_workspace(Workspace(root, root / "workspace", root / "venv", root / "task", root / "home"),
+                           only_rewind_started=True)
             _force_rmtree(root)
             removed.append(root)
     return removed

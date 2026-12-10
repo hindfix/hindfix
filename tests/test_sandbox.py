@@ -406,3 +406,33 @@ def test_rmtree_does_not_chmod_link_targets(tmp_path):
     _force_rmtree(root)
     assert not root.exists()
     assert outside.read_text() == "x" and (outside.stat().st_mode & 0o777) == 0o400
+
+
+def test_sweep_spares_processes_rewind_did_not_start(tmp_path, monkeypatch):
+    """A stale workspace is removed, but only processes started through a
+    rewind sandbox are killed: not a shell someone left open in the folder."""
+    import signal
+    import subprocess
+    import sys
+    import tempfile as _tf
+    from rewind.sandbox import OWNER_FILE, sweep_stale_workspaces
+
+    monkeypatch.setattr(_tf, "tempdir", str(tmp_path))
+    dead = subprocess.Popen(["true"]); dead.wait()
+    stale = tmp_path / "rewind-ws-stale"
+    stale.mkdir()
+    (stale / OWNER_FILE).write_text(str(dead.pid))
+    code = "import time; time.sleep(120)"
+    base_env = {"PATH": os.environ["PATH"]}
+    bystander = subprocess.Popen([sys.executable, "-c", code], cwd=stale, env=base_env)
+    leftover = subprocess.Popen([sys.executable, "-c", code], cwd=stale, env={**base_env, "REWIND_WS_TOKEN": "abc"})
+    try:
+        time.sleep(0.5)
+        assert sweep_stale_workspaces() == [stale]
+        assert not stale.exists()
+        assert leftover.wait(timeout=10) == -signal.SIGKILL
+        assert bystander.poll() is None  # still running
+    finally:
+        for p in (bystander, leftover):
+            p.kill()
+            p.wait()

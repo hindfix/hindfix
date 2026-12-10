@@ -99,6 +99,24 @@ def capture_patch(ws, base_sha: str, profile: LanguageProfile, task_files: list[
     return cap
 
 
+def changed_protected_files(ws, profile: LanguageProfile, restored: list[str]) -> list[str]:
+    """Test files and test-harness files that differ from the last snapshot
+    commit (modified, deleted, new, or new-but-gitignored), other than the
+    fix-commit test files rewind restored itself."""
+    r = host_git(ws.workspace, "status", "--porcelain", "-z", "--no-renames",
+                 "--untracked-files=all", "--ignored")
+    if r.returncode != 0:
+        raise SideFailed("workspace_tampered", "could not check the workspace: "
+                         + r.stderr.decode(errors="replace").strip()[:200])
+    allowed = set(restored)
+    out = []
+    for entry in r.stdout.decode(errors="surrogateescape").split("\0"):
+        path = entry[3:]
+        if path and path not in allowed and profile.is_protected_file(path):
+            out.append(path)
+    return sorted(out)
+
+
 def _head(ws) -> str:
     r = host_git(ws.workspace, "rev-parse", "HEAD")
     if r.returncode != 0:
@@ -150,14 +168,17 @@ def evaluate_patch(sb: Sandbox, repo: Path, task: Task, patch: bytes, cfg: RepoC
             log.note(f"eval apply patch: exit {r.returncode} {r.stderr.decode(errors='replace').strip()}")
             if r.returncode != 0:
                 raise SideFailed("patch_apply_failed")
-        env = install(sb, ws, cfg, log.child("eval"))
-        overlay_files(repo, task.fix_commit, task.test_files, ws.workspace)
-        # snapshot, then verify nothing changed it before the tests start
+        # Snapshot base + patch BEFORE install. Install may run packaging code from
+        # the patch; whatever it does to source files the patch could have done
+        # directly, but test files and test-harness files are off limits to a
+        # patch, so they are off limits to its install step too.
         host_git(ws.workspace, "add", "-A")
         host_git(ws.workspace, "commit", "-q", "--no-verify", "--allow-empty", "-m", "eval")
-        status = host_git(ws.workspace, "status", "--porcelain", "--untracked-files=all")
-        if status.returncode != 0 or status.stdout.strip():
-            raise SideFailed("workspace_tampered", status.stdout.decode(errors="replace")[:300])
+        env = install(sb, ws, cfg, log.child("eval"))
+        overlay_files(repo, task.fix_commit, task.test_files, ws.workspace)
+        tampered = changed_protected_files(ws, cfg.profile, task.test_files)
+        if tampered:
+            raise SideFailed("workspace_tampered", "changed during install: " + ", ".join(tampered[:5]))
         return run_tests(sb, ws, env, cfg, runnable_test_files(task, repo, cfg), log.child("eval"), "tests")
 
 
