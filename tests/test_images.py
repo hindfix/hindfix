@@ -110,3 +110,17 @@ def test_agent_image_failing_setup_raises():
     msg = str(ei.value)
     assert marker in msg
     assert "7" in msg
+
+
+def test_node_base_dockerfile_shape():
+    """JavaScript repos get a node:<v>-slim base with the same tools, plus corepack.
+    (Text only: building it is covered when a JavaScript repo runs.)"""
+    from rewind.images import _base_dockerfile
+
+    df = _base_dockerfile("3.12", node="22")
+    assert df.startswith("FROM node:22-slim\n")
+    assert "git ca-certificates curl procps" in df and "chmod 1777 /home/rewind" in df
+    assert "corepack enable" in df
+    assert _base_dockerfile("3.12").startswith("FROM python:3.12-slim\n")
+    with pytest.raises(ValueError):
+        images.base_image("3.12", node="latest; rm -rf /")

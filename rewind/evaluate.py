@@ -82,7 +82,7 @@ def capture_patch(ws, base_sha: str, profile: LanguageProfile, task_files: list[
     changed = [p for p in r.stdout.decode(errors="surrogateescape").split("\0") if p]
     keep = []
     for p in changed:
-        if p in task_files or profile.is_protected_file(p):
+        if p in task_files or profile.is_protected_file(p) or profile.is_dependency_path(p):
             cap.flags.append(f"excluded:{p}")
         else:
             keep.append(p)
@@ -102,7 +102,8 @@ def capture_patch(ws, base_sha: str, profile: LanguageProfile, task_files: list[
 def changed_protected_files(ws, profile: LanguageProfile, restored: list[str]) -> list[str]:
     """Test files and test-harness files that differ from the last snapshot
     commit (modified, deleted, new, or new-but-gitignored), other than the
-    fix-commit test files rewind restored itself."""
+    fix-commit test files rewind restored itself, and dependency dirs
+    (node_modules) that the install step fills."""
     r = host_git(ws.workspace, "status", "--porcelain", "-z", "--no-renames",
                  "--untracked-files=all", "--ignored")
     if r.returncode != 0:
@@ -112,7 +113,8 @@ def changed_protected_files(ws, profile: LanguageProfile, restored: list[str]) -
     out = []
     for entry in r.stdout.decode(errors="surrogateescape").split("\0"):
         path = entry[3:]
-        if path and path not in allowed and profile.is_protected_file(path):
+        if (path and path not in allowed and profile.is_protected_file(path)
+                and not profile.is_dependency_path(path)):
             out.append(path)
     return sorted(out)
 
@@ -248,6 +250,9 @@ def run_agents(
     appended to results.jsonl as they finish, so a stopped run keeps its progress."""
     config = config or models.load_config()
     agents = [get_agent(n, config) for n in agent_names]  # fail fast on unknown names
+    if hints and config.repo.profile.name != "python":
+        # hints read Python source (ast) and pytest test ids; elsewhere they would be empty or wrong
+        raise ValueError(f"--hints supports Python repos only, not {config.repo.profile.name}")
     sb = sb or default_sandbox(config)
     repo = Path(models.RepoMeta.load().path)
     valid = models.load_tasks(models.STATUS_VALID)

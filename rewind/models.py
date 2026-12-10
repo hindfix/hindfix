@@ -64,6 +64,13 @@ class LanguageProfile:
     # File-name globs a model patch may change but that are flagged in results
     # (packaging/build config can run code at install time).
     config_globs: tuple[str, ...] = ()
+    # Directories the install step fills inside the workspace (node_modules).
+    # Never taken from a model patch, and not part of the install-time
+    # integrity check: dependencies ship their own test files.
+    dependency_dirs: tuple[str, ...] = ()
+
+    def is_dependency_path(self, path: str) -> bool:
+        return any(p in self.dependency_dirs for p in Path(path).parts)
 
     def _matches(self, path: str, globs: tuple[str, ...]) -> bool:
         return any(fnmatch.fnmatch(Path(path).name, g) for g in globs)
@@ -120,6 +127,7 @@ JAVASCRIPT = LanguageProfile(
     test="JEST_JUNIT_OUTPUT_FILE={junit} npx jest --ci --reporters=default --reporters=jest-junit {files}",
     harness_globs=("jest.config.*", "vitest.config.*", "vitest.workspace.*", "babel.config.*", ".babelrc"),
     config_globs=("package.json", "package-lock.json", "tsconfig*.json", "pnpm-lock.yaml", "yarn.lock"),
+    dependency_dirs=("node_modules",),
 )
 
 PROFILES: dict[str, LanguageProfile] = {p.name: p for p in (PYTHON, JAVASCRIPT)}
@@ -318,6 +326,7 @@ def load_results(run_dir: Path) -> list[Result]:
 class RepoConfig:
     language: str = "python"
     python: str = "3.12"  # interpreter for env_setup = "venv"
+    node: str = "22"  # Node major version for JavaScript repos on the docker backend
     install: str = ""  # empty = the language profile's default
     test: str = ""  # empty = the language profile's default
     install_timeout_s: int = 600

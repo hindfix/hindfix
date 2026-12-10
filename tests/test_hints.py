@@ -81,3 +81,14 @@ def test_clean_statement_strips_trailers():
     assert clean_statement("Fix x\n\nNote: this matters\nmore text") == "Fix x\n\nNote: this matters\nmore text"
     # trailers without a separating blank line are left alone (not a trailer block)
     assert clean_statement("Subject line only: yes") == "Subject line only: yes"
+
+
+def test_hints_refused_for_non_python(toy, workdir):
+    import pytest as _pytest
+    from rewind.evaluate import run_agents
+    from rewind.mine import mine_repo
+    from rewind.models import Config, RepoConfig
+
+    mine_repo(str(toy[0]))
+    with _pytest.raises(ValueError, match="Python repos only"):
+        run_agents(["noop"], config=Config(repo=RepoConfig(language="javascript")), hints=True)

@@ -1,162 +1,220 @@
 # rewind
 
-Turn any Git repo's own history into a benchmark for coding agents.
+**Turn any Git repo's own history into a benchmark for coding agents.**
 
-rewind finds past bug-fix commits, rewinds the repo to just before each fix,
-asks an agent to fix the bug from the commit message, and scores it by running
-the tests the real fix added or changed.
+rewind finds past bug fixes in a repository, rewinds the code to just before
+each one, asks an agent to make the fix from the commit message, and scores the
+result with the tests the real fix added. Your repo, your bugs, your agent: no
+public benchmark the model may have memorised.
 
-```
+```sh
 rewind all https://github.com/you/project.git --agent claude --agent oracle --agent noop
 open .rewind/report.html
 ```
 
+## Example
+
+Claude Code (Sonnet) on [tomlkit](https://github.com/python-poetry/tomlkit),
+10 fixes from Oct–Dec 2026, run in Docker:
+
+| Agent | Resolved | Tests fixed | |
+| --- | ---: | ---: | --- |
+| claude | 7/10 (70%) | 41/56 (73%) | the agent under test |
+| oracle | 12/12 (100%) | 65/65 (100%) | applies the real fix: must be 100% |
+| noop | 0/12 (0%) | 0/65 (0%) | changes nothing: must be 0% |
+
+The same agent scored 8/10 in an earlier run on the same tasks, so the report
+shows every run's score, not only the latest. The HTML report has the standings,
+a task-by-task grid with each patch and log, and the caveats.
+
 ## How it works
 
 ```
-mine  ->  validate  ->  run  ->  report
+mine  →  validate  →  run  →  report
 ```
-
-Each stage reads and writes JSON under `./.rewind/` in the current directory,
-so any stage can be rerun on its own.
 
 | Stage | What it does |
 | --- | --- |
-| `mine` | Walks the default branch (newest first, no merges). A commit becomes a candidate task when it touches at least one test file and one source file, changes at most 5 source files and 200 lines, and its message is at least 40 characters and mentions a fix (`fix`, `bug`, `regression`, `closes #`, `resolves #`). |
-| `validate` | Runs the task's tests twice on the fix commit and twice on the parent with the new tests. Keeps the task only if some test fails before and passes after (`fail_to_pass`). Flaky tests are dropped. Rejected tasks keep a reason: `install_failed`, `no_failing_test`, `flaky`, `timeout`, `harness_error`. |
-| `run` | For each valid task and agent: builds a workspace from `git archive` of the parent commit with a single fresh commit (no history, remotes or tags to find the fix), installs, writes the prompt, runs the agent, captures its diff, and scores it in a fresh workspace with the fix commit's tests. Resolved = every `fail_to_pass` test passes and every previously passing test still passes. |
-| `report` | Writes `report.md` and a single-file `report.html`: the standings, a task-by-task grid with links to each patch and log, and the caveats. |
+| **mine** | Walks the default branch, newest first. A commit becomes a candidate when it changes tests and at most 5 source files (200 lines), and its message mentions a fix. |
+| **validate** | Runs the tests twice on the fix and twice on the commit before it. Keeps the task only if a test fails before and passes after; flaky tests are dropped. |
+| **run** | Gives each agent a fresh copy of the code before the fix, with no history to look up the answer, then scores its changes in a clean copy with the real fix's tests. |
+| **report** | Writes `report.md` and a self-contained `report.html`. |
 
-Built-in agents check the harness itself: `oracle` applies the real fix and must
-score 100%; `noop` changes nothing and must score 0%. The report says so at the top.
+Each stage reads and writes JSON under `./.rewind/`, so any stage can be rerun
+on its own. A task counts as resolved when every test the fix made pass now
+passes and no test that passed before breaks.
 
 ## Install
 
-Python 3.11+ and git.
+Needs Python 3.11+, git, and Docker for the isolated backend.
 
-```
+```sh
 git clone https://github.com/dotcomaki/rewind.git && cd rewind
 python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
 ```
 
+On a Mac without Docker Desktop: `brew install colima docker && colima start`.
+
 ## Commands
 
-```
-rewind mine <repo-path-or-url> [--max-commits 500] [--since DATE] [--no-keyword-filter]
-rewind validate [--limit N]          # stop once N tasks are valid
-rewind run --agent NAME [--agent NAME ...] [--limit 10]
+```sh
+rewind mine <repo-path-or-url> [--since 2025-06-01] [--max-commits 500] [--no-keyword-filter]
+rewind validate [--limit N] [--sandbox docker]      # stops once N tasks are valid
+rewind run --agent NAME [--agent NAME ...] [--limit 10] [--task ID ...] [--hints] [--sandbox docker]
 rewind report
-rewind all <repo-path-or-url> --agent NAME [--limit 10]
+rewind all <repo-path-or-url> --agent NAME [--limit 10] [--sandbox docker]
 ```
 
-Use `--since 2025-06-01` to keep only fixes newer than a model's training data.
+| Option | Use it to |
+| --- | --- |
+| `--since DATE` | keep only fixes newer than the model's training data |
+| `--task ID` | rerun specific tasks |
+| `--hints` | also tell the agent the hidden tests' names and the function signatures they call, never the test code; scored as a separate entry, e.g. `claude+hints` (Python repos only) |
+| `--sandbox` | choose `local` or `docker` for this command, overriding `rewind.toml` |
 
-## Configuration: `rewind.toml`
+## Configuration
 
-Read from the current directory. See the commented [`rewind.toml`](rewind.toml).
+`rewind.toml` in the current directory; the shipped one is commented throughout.
 
 ```toml
 [repo]
-language = "python"   # python (javascript profile defined, not yet tested end to end)
-python = "3.12"       # interpreter for each workspace venv
+language = "python"   # or "javascript"
+python = "3.12"
 install = "pip install -e . && pip install pytest"
 test = "python -m pytest -q -p no:cacheprovider --junitxml={junit} {files}"
+
+[sandbox]
+backend = "docker"    # or "local"
 ```
 
-Everything language-specific (which files are tests, environment setup, default
-commands, which files a patch may not touch) lives in a `LanguageProfile` in
-`rewind/models.py`. Scoring reads JUnit XML, so any test runner that writes it can work.
+Scoring reads JUnit XML, so any test runner that writes it works.
 
-## Bring your own agent
+<details>
+<summary><b>JavaScript and TypeScript repos</b></summary>
 
-Any command-line agent works. Add a table to `rewind.toml`:
+Run them on the docker backend: it uses a `node:<node>-slim` image with corepack
+enabled, so pnpm and yarn install the version the repo's `packageManager` field
+pins. Vitest writes JUnit built in; for Jest, add `jest-junit` in the install
+command. Example for [unjs/ufo](https://github.com/unjs/ufo):
+
+```toml
+[repo]
+language = "javascript"
+node = "22"
+install = "pnpm install --frozen-lockfile"
+test = "pnpm exec vitest run --reporter=junit --outputFile={junit} {files}"
+```
+
+Language rules (which files are tests, which files a patch may not touch,
+default commands) live in a `LanguageProfile` in `rewind/models.py`.
+</details>
+
+## Agents
+
+Two built-in agents check the harness itself: **oracle** applies the real fix
+and must score 100%, and **noop** changes nothing and must score 0%. The
+report's first line says whether both held.
+
+Any command-line agent can compete. Add a table to `rewind.toml`:
 
 ```toml
 [agents.my-agent]
 cmd = 'my-agent --task "$(cat "$REWIND_PROMPT_FILE")" --yes'
-setup = []                       # commands run first (count against timeout_s)
-env = ["MY_AGENT_API_KEY",       # passed through from your shell if set
-       "MY_AGENT_MODE=batch"]    # or set to a fixed value
-home = "temp"                    # "host" keeps your real HOME (CLIs that store their login there)
+env = ["MY_AGENT_API_KEY", "MY_AGENT_MODE=batch"]   # passed through, or set
+setup = []          # commands run first; on docker, baked into the image
+docker_setup = []   # docker only: installs into the image, e.g. the agent's CLI
+home = "temp"       # local only: "host" keeps your real HOME, for CLIs that keep their login there
 timeout_s = 900
 ```
 
-The agent runs with cwd set to the workspace. It sees only the variables named in
-`env` plus `REWIND_WORKSPACE` and `REWIND_PROMPT_FILE`. It must edit files and
-exit; it should not commit (if it does, the change is still captured). If it
-prints JSON with `total_cost_usd`, `num_turns` and `usage` or `modelUsage`,
-rewind records cost, turns and tokens. On timeout it gets SIGINT, then SIGTERM,
-then SIGKILL.
+The agent runs in the workspace and must edit files and exit. It sees only the
+variables named in `env`, plus `REWIND_WORKSPACE` and `REWIND_PROMPT_FILE`. If
+it prints JSON with `total_cost_usd`, `num_turns` and `usage`, rewind records
+cost, turns and tokens.
 
-The shipped `claude` agent runs Claude Code headless on your existing login
-(`home = "host"`), with your CLAUDE.md, plugins, hooks, MCP servers and user
-settings turned off, and a $1 budget cap per task. See the comments in
-`rewind.toml` for each flag.
+The shipped **claude** agent runs Claude Code headless with your CLAUDE.md,
+plugins, hooks, MCP servers and user settings turned off, and a $1 budget cap
+per task. Locally it uses your existing login. In Docker it needs a token:
+run `claude setup-token` and export `CLAUDE_CODE_OAUTH_TOKEN`.
 
-## Isolation and scoring integrity
+## Isolation
 
-Two backends, picked with `[sandbox] backend` in `rewind.toml` or `--sandbox`
-on `validate`, `run` and `all`. Each result records the backend it ran under,
-and the report's caveat says which applied.
+|  | `docker` | `local` (default) |
+| --- | --- | --- |
+| Where the agent runs | its own container, as your uid, no capabilities, read-only system files | a temp folder, as you |
+| What it can see | only its workspace, the prompt, its environment and a throwaway home folder | your whole machine, including rewind's task files and the real fix |
+| Limits | memory, CPUs and processes | none |
+| On timeout | every process stopped; if that fails, the container is paused | the process group is stopped |
+| Use it for | any agent | agents you trust to try honestly |
 
-**`docker`** (needs a running Docker; on a Mac without Docker Desktop:
-`brew install colima docker && colima start`). One container per workspace,
-with no capabilities and limits on memory, CPUs and processes. Every command
-runs as your uid; only the container's idle keepalive process runs as root.
-The agent sees `/workspace`, `/task/prompt.txt`, `/venv` and a throwaway
-`HOME`: nothing of the host, so not rewind's task files or the real fix.
-Agent `setup` and `docker_setup` commands are baked into a cached image once
-per setup list. On timeout every process the command started gets SIGINT,
-then SIGTERM, then SIGKILL; if the signals can't be delivered (for example the
-container is at its process limit), the container is paused instead, so
-nothing in it runs while the patch is captured. The container is removed with
-the workspace.
-Workspaces live under `~/.cache/rewind/ws` because Colima only shares your
-home directory with its VM. A CLI that keeps its login in the macOS keychain
-can't reach it from a container: Claude Code needs `claude setup-token` and
-`CLAUDE_CODE_OAUTH_TOKEN` exported in your shell.
+On both backends a patch can't change how tests run: test files and test
+harness files (`conftest.py`, `pytest.ini`, `sitecustomize.py`, …) are dropped
+from it, the real fix's tests are restored after install, and scoring stops if
+installing the patch created or changed any of them. Changes to packaging
+config are kept but flagged in the report.
 
-**`local`** (default, no Docker). Every workspace gets its own temp
-directory, venv, HOME and TMPDIR, only named environment variables, a
-process-group kill on timeout, and a sweep of leftover processes before it is
-deleted. It does not confine the filesystem or network: agents run as you, so
-an agent that goes looking can find rewind's working directory, with the task
-files and the real fix. Fine for agents you trust to try honestly.
+<details>
+<summary><b>Docker backend details and known limits</b></summary>
 
-Limits of the docker backend, by design:
+- Rewind's own files (the captured patch, its git metadata) stay in folders the
+  container never sees. Host code never reads or writes through a link in the
+  workspace, and never runs the workspace's git configuration.
+- Agent install steps are baked into a cached image once per setup list.
+  Workspaces live under `~/.cache/rewind/ws`, because Colima only shares your
+  home folder with its VM.
+- **Open network.** Agents need it to call their APIs, so an agent could
+  download a public repo's later history, fix included. Set
+  `network = "none"` for agents that work offline.
+- **Patch code runs inside the test process**, as it must. A patch could in
+  principle tamper with test reporting; every patch is kept for inspection.
+</details>
 
-- The network stays open, because agents call their APIs. An agent could
-  download a public repository's later history, fix included; rewind does not
-  prevent that. Set `network = "none"` for agents that work offline.
-- The agent's source changes run inside the test process, as they must, so a
-  patch could in principle tamper with test reporting. Every patch is kept in
-  the run folder for inspection, and changes to packaging config are flagged.
+## Roadmap: team dashboard
 
-Host-side code treats everything in a mounted folder as untrusted: it never
-writes or reads through a symlink there, keeps the captured patch and its own
-git metadata outside the mounts, and deletes workspaces without touching
-anything a link points at. The container's root filesystem is read-only.
+> **Planned, not built yet.** Everything above this section works today.
 
-On both, a model patch can't change how tests run: test files and test-harness
-files (`conftest.py`, `pytest.ini`, `tox.ini`, `sitecustomize.py`, `*.pth`) are
-dropped from it, the fix commit's tests are restored after install, and scoring
-is refused if installing the patched code created or changed any test or
-test-harness file. Edits to packaging
-config are kept but flagged in the report. The agent's own source changes do
-run inside the test process; that is what is being tested.
+The next step is a hosted dashboard for teams, designed so the expensive parts
+stay with the team that owns the code:
+
+```
+your CI (GitHub Actions)                    dashboard
+┌─────────────────────────────┐           ┌──────────────────────────┐
+│ benchmark runs here,        │  results  │ standings and trends     │
+│ on your runners,            │ ────────▶ │ cost per fixed bug       │
+│ with your API keys          │  only     │ alerts when a model      │
+└─────────────────────────────┘           │ release changes a score  │
+                                          └──────────────────────────┘
+```
+
+- **Your code never leaves your CI.** Only scores, patches and logs are uploaded.
+- **You pay your own model usage** through your own API keys; nothing is resold.
+- **Reruns on every model release,** so you see whether a new version is better
+  on *your* code before you switch.
+- **Free option without the dashboard:** the Action publishes the HTML report
+  to your own GitHub Pages.
+
+| Piece | Status |
+| --- | --- |
+| CLI: mine, validate, run, report | done |
+| Docker isolation | done |
+| Python repos | done |
+| JavaScript and TypeScript repos | in testing |
+| GitHub Action runner | planned |
+| Hosted dashboard with history and alerts | planned |
 
 ## Caveats
 
-- Commit messages can describe the fix, so statements may leak it.
-- Public repos may be in a model's training data. Fix dates are shown; use `--since`.
+- Commit messages can describe the fix, so a task's statement may give it away.
+- Public repositories may be in a model's training data. Fix dates are shown;
+  use `--since`.
 - Costs reported on a subscription login are estimates, not charges.
 
-## Tests
+## Development
 
-```
-.venv/bin/pytest -q      # about 5 minutes: real installs on a scripted toy repo
+```sh
+.venv/bin/pytest -q    # about 8 minutes; the docker tests skip if Docker isn't running
 ```
 
-`tests/make_toy_repo.py` scripts a small repo with a real fix, a docs-only commit,
-a refactor and a fake fix. `tests/test_e2e.py` checks oracle 100% and noop 0%;
-`tests/test_integrity.py` replays known cheating agents and checks none scores.
+The tests script a small toy repo (a real fix, a docs-only commit, a refactor
+and a fake fix). They check that oracle scores 100% and noop 0% on both
+backends, and replay a set of cheating agents to check that none of them scores.

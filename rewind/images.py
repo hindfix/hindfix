@@ -5,6 +5,8 @@ stdin, no build context) and reused when the tag already exists:
 
     rewind-base:py<python>-<hash>   python:<python>-slim + git, curl, procps,
                                     ca-certificates; /home/rewind (mode 1777)
+    rewind-base:node<node>-<hash>   the same on node:<node>-slim (JavaScript
+                                    repos), with corepack enabled for pnpm/yarn
     rewind-agent:<hash>             base + an agent's `setup` commands, run as
                                     root at build time
 
@@ -66,14 +68,29 @@ def _hash(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:10]
 
 
-def _base_dockerfile(python: str) -> str:
+_APT_BASE = (
+    "RUN apt-get update \\\n"
+    " && apt-get install -y --no-install-recommends git ca-certificates curl procps \\\n"
+    " && rm -rf /var/lib/apt/lists/* \\\n"
+    " && mkdir -p /home/rewind && chmod 1777 /home/rewind\n"
+)
+
+
+def _base_dockerfile(python: str, node: str | None = None) -> str:
+    if node:
+        # Debian-based like the python image, so agent setups that use apt still work.
+        # corepack provides pnpm/yarn shims system-wide; it downloads the pinned
+        # package manager on first use (needs the network).
+        return (
+            f"FROM node:{node}-slim\n"
+            + _APT_BASE
+            + "RUN corepack enable\n"
+            "ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0 NPM_CONFIG_UPDATE_NOTIFIER=false NPM_CONFIG_FUND=false\n"
+        )
     return (
         f"FROM python:{python}-slim\n"
-        "RUN apt-get update \\\n"
-        " && apt-get install -y --no-install-recommends git ca-certificates curl procps \\\n"
-        " && rm -rf /var/lib/apt/lists/* \\\n"
-        " && mkdir -p /home/rewind && chmod 1777 /home/rewind\n"
-        "ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONDONTWRITEBYTECODE=1\n"
+        + _APT_BASE
+        + "ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONDONTWRITEBYTECODE=1\n"
     )
 
 
@@ -130,8 +147,15 @@ def _ensure(tag: str, dockerfile: str) -> str:
     return tag
 
 
-def base_image(python: str) -> str:
-    """Ensure the workspace base image for python (e.g. "3.12") and return its tag."""
+def base_image(python: str, node: str | None = None) -> str:
+    """Ensure the workspace base image and return its tag: python (e.g. "3.12"),
+    or Node (e.g. "22") when `node` is given (JavaScript repos)."""
+    if node:
+        node = node.strip()
+        if not re.fullmatch(r"\d+(\.\d+){0,2}", node):
+            raise ValueError(f"node version must look like 22, got {node!r}")
+        dockerfile = _base_dockerfile(python, node)
+        return _ensure(f"rewind-base:node{node}-{_hash(dockerfile)}", dockerfile)
     python = python.strip()
     if not re.fullmatch(r"\d+(\.\d+){0,2}", python):
         raise ValueError(f"python version must look like 3.12, got {python!r}")
@@ -139,11 +163,11 @@ def base_image(python: str) -> str:
     return _ensure(f"rewind-base:py{python}-{_hash(dockerfile)}", dockerfile)
 
 
-def agent_image(python: str, setup: Sequence[str]) -> str:
+def agent_image(python: str, setup: Sequence[str], node: str | None = None) -> str:
     """Ensure an image with the agent's setup commands baked in (run as root
     at build time) on top of base_image(python); return its tag. With no
     setup commands this is just the base image."""
-    base = base_image(python)
+    base = base_image(python, node)
     setup = [c for c in setup if c.strip()]
     if not setup:
         return base

@@ -499,11 +499,12 @@ class DockerSandbox(Sandbox):
     name = "docker"
 
     def __init__(self, python: str = "3.12", network: str = "bridge", memory: str | None = "3g",
-                 cpus: float | None = 2.0, pids_limit: int | None = 2048) -> None:
+                 cpus: float | None = 2.0, pids_limit: int | None = 2048, node: str | None = None) -> None:
         self.docker = shutil.which("docker")
         if not self.docker:
             raise RuntimeError("sandbox backend is docker but the docker CLI is not on PATH")
         self.python, self.network = python, network
+        self.node = node  # set for JavaScript repos: the image is node:<node>-slim based
         self.memory, self.cpus, self.pids_limit = memory, cpus, pids_limit
         self._active = False
         self._container: str | None = None
@@ -663,7 +664,7 @@ class DockerSandbox(Sandbox):
             raise RuntimeError("a workspace is already open on this sandbox (one at a time)")
         from .images import agent_image
 
-        image = agent_image(self.python, list(image_setup))  # build/reuse before creating anything
+        image = agent_image(self.python, list(image_setup), node=self.node)  # build/reuse before creating anything
         self._active = True
         root: Path | None = None
         try:
@@ -781,8 +782,9 @@ def default_sandbox(config=None) -> Sandbox:  # noqa: ANN001 - models.Config (no
         config = load_config()
     sc = getattr(config, "sandbox", None)
     if sc is not None and sc.backend == "docker":
+        node = config.repo.node if config.repo.profile.env_setup != "venv" else None
         return DockerSandbox(python=config.repo.python, network=sc.network, memory=sc.memory,
-                             cpus=sc.cpus, pids_limit=sc.pids_limit)
+                             cpus=sc.cpus, pids_limit=sc.pids_limit, node=node)
     if sc is not None and sc.backend not in ("local", ""):
         raise ValueError(f"unknown sandbox backend {sc.backend!r}: use local or docker")
     return LocalSandbox()

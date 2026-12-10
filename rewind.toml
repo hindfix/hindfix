@@ -6,6 +6,8 @@
 language = "python"
 # Interpreter for each workspace venv (python only): resolved as python<version> on PATH.
 python = "3.12"
+# Node major version for javascript repos (docker backend: node:<node>-slim image).
+# node = "22"
 # Leave install/test unset to use the profile's defaults. {junit} and {files} are filled in.
 install = "pip install -e . && pip install pytest"
 test = "python -m pytest -q -p no:cacheprovider --junitxml={junit} {files}"
