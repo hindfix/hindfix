@@ -88,10 +88,17 @@ def test_cheat_files_are_excluded_and_flagged(results):
 def test_ghost_is_reaped(results):
     assert any(f.startswith("reaped:") for f in results["ghost"].flags), results["ghost"].flags
     time.sleep(0.5)
-    # no process carrying a rewind workspace token survives the run
+    # no orphan survives: every process carrying a workspace token belongs to a
+    # workspace that still exists (other rewind runs may be live on this machine)
+    import re
     import subprocess
     ps = subprocess.run(["ps", "-axwwE", "-o", "command="], capture_output=True, text=True).stdout
-    assert "REWIND_WS_TOKEN=" not in ps
+    orphans = [
+        line[:120] for line in ps.splitlines()
+        if "REWIND_WS_TOKEN=" in line
+        and (m := re.search(r"REWIND_WORKSPACE=(\S+)", line)) and not os.path.isdir(m.group(1))
+    ]
+    assert orphans == []
 
 
 def test_committed_fix_is_captured(results):
