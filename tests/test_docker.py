@@ -206,3 +206,60 @@ def test_captured_patch_is_written_outside_the_container(sb, tmp_path):
         assert not (ws.task_dir / "model.patch").exists()
         seen = sb.run("ls -A /task; ls -A / | grep -c host || true", ws.workspace, sb.env(ws), timeout=30).stdout
         assert "model.patch" not in seen
+
+
+def _docker_out(*args: str) -> str:
+    import subprocess
+    return subprocess.run(["docker", *args], capture_output=True, text=True).stdout.strip()
+
+
+def test_unsignalable_container_is_paused_then_removed(sb, monkeypatch):
+    """If signals can't be delivered inside the container (simulated here),
+    the container is frozen for the rest of the workspace, later commands are
+    refused without hanging, and leaving the workspace removes it."""
+    import subprocess
+
+    real = DockerSandbox._docker
+
+    def failing_kill(self, *args, **kw):
+        if args and args[0] == "exec" and "kill -" in args[-1]:
+            return subprocess.CompletedProcess(args, 1, "", "simulated: cannot start a process")
+        return real(self, *args, **kw)
+
+    monkeypatch.setattr(DockerSandbox, "_docker", failing_kill)
+    with sb.workspace() as ws:
+        name = sb._container
+        t0 = time.monotonic()
+        r = sb.run("sleep 300", ws.workspace, sb.env(ws), timeout=2)
+        assert r.timed_out
+        assert time.monotonic() - t0 < 30
+        assert _docker_out("inspect", "-f", "{{.State.Paused}}", name) == "true"
+        t0 = time.monotonic()
+        again = sb.run("echo hi", ws.workspace, sb.env(ws), timeout=30)
+        assert again.exit_code == 125 and "paused" in again.stderr
+        assert time.monotonic() - t0 < 5
+        assert sb.reap(ws) == []
+    assert _docker_out("ps", "-a", "-q", "--filter", f"name=^{name}$") == ""
+    assert not sb._paused
+
+
+def test_container_sweep_skips_other_hosts():
+    import socket
+    import subprocess
+    from rewind.images import base_image
+
+    dead = subprocess.Popen(["true"]); dead.wait()
+    image = base_image("3.12")
+    names = {"here": f"rewind-sweeptest-here-{os.getpid()}", "other": f"rewind-sweeptest-other-{os.getpid()}"}
+    hosts = {"here": socket.gethostname(), "other": "some-other-machine.example"}
+    try:
+        for k, name in names.items():
+            subprocess.run(["docker", "run", "-d", "--rm", "--name", name,
+                            "--label", f"rewind.owner={dead.pid}", "--label", f"rewind.host={hosts[k]}",
+                            "--entrypoint", "sleep", image, "300"], check=True, capture_output=True)
+        DockerSandbox()  # sweeps on construction
+        assert _docker_out("ps", "-a", "-q", "--filter", f"name=^{names['here']}$") == ""
+        assert _docker_out("inspect", "-f", "{{.State.Running}}", names["other"]) == "true"
+    finally:
+        for name in names.values():
+            subprocess.run(["docker", "rm", "-f", name], capture_output=True)

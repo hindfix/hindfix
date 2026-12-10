@@ -107,7 +107,10 @@ The agent sees `/workspace`, `/task/prompt.txt`, `/venv` and a throwaway
 `HOME`: nothing of the host, so not rewind's task files or the real fix.
 Agent `setup` and `docker_setup` commands are baked into a cached image once
 per setup list. On timeout every process the command started gets SIGINT,
-then SIGTERM, then SIGKILL, and the container is removed with the workspace.
+then SIGTERM, then SIGKILL; if the signals can't be delivered (for example the
+container is at its process limit), the container is paused instead, so
+nothing in it runs while the patch is captured. The container is removed with
+the workspace.
 Workspaces live under `~/.cache/rewind/ws` because Colima only shares your
 home directory with its VM. A CLI that keeps its login in the macOS keychain
 can't reach it from a container: Claude Code needs `claude setup-token` and

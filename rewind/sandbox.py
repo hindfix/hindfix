@@ -26,6 +26,7 @@ import secrets
 import shlex
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -247,7 +248,7 @@ def overlay_files(repo: Path, commit: str, paths: Sequence[str], dest: Path) -> 
         if mode == "120000":
             os.symlink(blob.stdout, target)
         else:
-            target.write_bytes(blob.stdout)
+            write_fresh(target, blob.stdout)
             if mode == "100755":
                 target.chmod(target.stat().st_mode | 0o111)
 
@@ -284,6 +285,9 @@ def init_single_commit(dest: Path) -> None:
         "-c", "tag.gpgsign=false",
         "-c", "init.defaultBranch=main",
         "-c", "core.hooksPath=/dev/null",
+        # no background gc/maintenance: it would still be writing .git (lock
+        # files) while the copy below runs
+        "-c", "maintenance.auto=false", "-c", "gc.auto=0",
         "-C", str(dest),
     ]
 
@@ -307,7 +311,7 @@ def init_single_commit(dest: Path) -> None:
     trusted = trusted_git_dir(dest)
     if trusted.exists():
         _force_rmtree(trusted)
-    shutil.copytree(dest / ".git", trusted, symlinks=True)
+    shutil.copytree(dest / ".git", trusted, symlinks=True, ignore=shutil.ignore_patterns("*.lock"))
 
 
 def host_dir(ws: Workspace) -> Path:
@@ -369,6 +373,7 @@ def host_git(dest: Path, *args: str, timeout: float = 300) -> subprocess.Complet
     return subprocess.run(
         [exe, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
          "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
+         "-c", "maintenance.auto=false", "-c", "gc.auto=0",
          "-c", "user.name=rewind", "-c", "user.email=rewind@localhost", *where, *args],
         env=_isolated_git_env(), capture_output=True, timeout=timeout,
     )
@@ -503,15 +508,22 @@ class DockerSandbox(Sandbox):
         self._active = False
         self._container: str | None = None
         self._maps: list[tuple[str, str]] = []  # (host prefix, container prefix), longest first
+        self._paused = False  # set when processes could not be signalled; see _signal_all
         self._sweep_containers()
         sweep_stale_workspaces()
 
     def _sweep_containers(self) -> None:
         """Remove containers whose rewind process died without cleaning up."""
         r = self._docker("ps", "-a", "--filter", "label=rewind.owner",
-                         "--format", '{{.ID}} {{.Label "rewind.owner"}}', timeout=30, check=False)
+                         "--format", '{{.ID}}\t{{.Label "rewind.owner"}}\t{{.Label "rewind.host"}}',
+                         timeout=30, check=False)
+        here = socket.gethostname()
         for line in r.stdout.splitlines():
-            cid, _, owner = line.partition(" ")
+            cid, owner, host = (line.split("\t") + ["", ""])[:3]
+            # the owner pid only means something on the machine that created the
+            # container (a Docker daemon can be shared)
+            if host.strip() != here:
+                continue
             if owner.strip().isdigit() and not _alive(int(owner)):
                 self._docker("rm", "-f", cid, timeout=60, check=False)
 
@@ -531,12 +543,28 @@ class DockerSandbox(Sandbox):
             raise RuntimeError(f"docker {args[0]} failed ({proc.returncode}): {proc.stderr.strip()[-2000:]}")
         return proc
 
-    def _signal_all(self, sig: str) -> None:
-        """Signal every process the host uid owns in the container (all but the root keepalive)."""
-        if self._container:
-            with contextlib.suppress(Exception):
-                self._docker("exec", "--user", f"{os.getuid()}:{os.getgid()}", self._container,
+    def _signal_all(self, sig: str) -> bool:
+        """Signal every process the host uid owns in the container (all but the
+        root keepalive). Delivering it needs a new process in the container; if
+        that can't start (e.g. the container is at its pids limit), the
+        container is paused instead, so nothing in it runs while rewind
+        captures the patch. Returns False when it had to pause."""
+        if not self._container or self._paused:
+            return not self._paused
+        try:
+            r = self._docker("exec", "--user", f"{os.getuid()}:{os.getgid()}", self._container,
                              "/bin/sh", "-c", f"kill -{sig} -1 2>/dev/null; true", timeout=20, check=False)
+            ok = r.returncode == 0
+        except Exception:  # noqa: BLE001 - any failure to deliver means: freeze instead
+            ok = False
+        if not ok:
+            self._pause()
+        return ok
+
+    def _pause(self) -> None:
+        with contextlib.suppress(Exception):
+            self._docker("pause", self._container, timeout=30, check=False)
+        self._paused = True
 
     # ------------------------------------------------------------ paths
 
@@ -557,6 +585,9 @@ class DockerSandbox(Sandbox):
         start = time.monotonic()
         if not self._container:
             return RunResult(cmd, 127, "", "rewind: no container: run() needs an open workspace", 0.0, False)
+        if self._paused:
+            return RunResult(cmd, 125, "", "rewind: container is paused (its processes could not be "
+                             "stopped), no further commands run in this workspace", 0.0, False)
         env = {k: self.to_container(v) for k, v in (env or {}).items()}
         # Values travel through the docker client's own environment (`-e NAME`),
         # never on its command line, so tokens don't show up in `ps`.
@@ -585,20 +616,24 @@ class DockerSandbox(Sandbox):
             # one command at a time per container, so signal everything in it;
             # SIGINT first so agents still print their result JSON
             for sig in ("INT", "TERM"):
-                self._signal_all(sig)
+                if not self._signal_all(sig):
+                    break  # paused: nothing in the container runs any more
                 try:
                     proc.wait(timeout=KILL_GRACE_S)
                     break
                 except subprocess.TimeoutExpired:
                     pass
-            self._signal_all("KILL")
+            if not self._paused:
+                self._signal_all("KILL")
             try:
-                proc.wait(timeout=10)
+                # a frozen exec never returns on its own: don't wait long for it
+                proc.wait(timeout=1 if self._paused else 10)
             except subprocess.TimeoutExpired:
                 _killpg(proc.pid, signal.SIGKILL)
                 proc.wait()
         # background jobs the command left behind die with it, as on the local backend
-        self._signal_all("KILL")
+        if not self._paused:
+            self._signal_all("KILL")
         deadline = time.monotonic() + 5
         for buf, st in ((out, proc.stdout), (err, proc.stderr)):
             if buf.join(max(0.0, deadline - time.monotonic())):
@@ -609,7 +644,7 @@ class DockerSandbox(Sandbox):
                          duration_s=time.monotonic() - start, timed_out=timed_out)
 
     def reap(self, ws: Workspace) -> list[int]:
-        if not self._container:
+        if not self._container or self._paused:
             return []
         r = self._docker("exec", "--user", f"{os.getuid()}:{os.getgid()}", self._container, "/bin/sh", "-c",
                          "for p in /proc/[0-9]*; do n=${p#/proc/}; [ $n != 1 ] && [ $n != $$ ] && echo $n; done",
@@ -657,7 +692,8 @@ class DockerSandbox(Sandbox):
             # so `kill -1` from a command can reach everything but the keepalive.
             args = ["run", "-d", "--rm", "--init", "--name", name, "--hostname", "rewind",
                     "--network", self.network,
-                    "--label", f"rewind.owner={os.getpid()}", "--label", f"rewind.root={root}",
+                    "--label", f"rewind.owner={os.getpid()}", "--label", f"rewind.host={socket.gethostname()}",
+                    "--label", f"rewind.root={root}",
                     "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                     # only the mounted workspace pieces are writable
                     "--read-only", "--tmpfs", "/run", "--tmpfs", "/var/tmp"]
@@ -678,6 +714,7 @@ class DockerSandbox(Sandbox):
                 with contextlib.suppress(Exception):
                     self._docker("rm", "-f", self._container, timeout=60, check=False)
             self._container = None
+            self._paused = False
             self._maps = []
             if root is not None:
                 _force_rmtree(root)

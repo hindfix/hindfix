@@ -436,3 +436,39 @@ def test_sweep_spares_processes_rewind_did_not_start(tmp_path, monkeypatch):
         for p in (bystander, leftover):
             p.kill()
             p.wait()
+
+
+def test_overlay_replaces_a_link_without_writing_through_it(toy_repo, tmp_path):
+    """Restoring a test file over a symlink replaces the link; the file it
+    pointed at is untouched."""
+    from rewind.sandbox import export_tree, overlay_files
+
+    dest = tmp_path / "dest"
+    export_tree(toy_repo, "HEAD", dest)
+    outside = tmp_path / "outside.py"
+    outside.write_text("keep me\n")
+    target = dest / "tests" / "test_core.py"
+    expected = subprocess.run(["git", "-C", str(toy_repo), "show", "HEAD:tests/test_core.py"],
+                              capture_output=True, check=True).stdout
+    target.unlink()
+    target.symlink_to(outside)
+
+    overlay_files(toy_repo, "HEAD", ["tests/test_core.py"], dest)
+
+    assert outside.read_text() == "keep me\n"
+    assert not target.is_symlink() and target.read_bytes() == expected
+
+
+def test_init_single_commit_is_stable_under_repetition(toy_repo, tmp_path):
+    """Smoke test: copying .git right after the commit must not race git's
+    background maintenance. The race (maintenance.lock vanishing mid-copy)
+    showed up only under load, in the full suite; this does not reproduce it
+    reliably on its own."""
+    from rewind.sandbox import export_tree, host_git, init_single_commit, trusted_git_dir
+
+    for i in range(25):
+        dest = tmp_path / f"ws{i}" / "workspace"
+        export_tree(toy_repo, "HEAD", dest)
+        init_single_commit(dest)
+        assert trusted_git_dir(dest).is_dir()
+        assert host_git(dest, "rev-list", "--count", "HEAD").stdout.strip() == b"1"
