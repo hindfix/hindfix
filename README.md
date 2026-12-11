@@ -376,3 +376,24 @@ only `~/.cache/hindfix`. Next, most useful first (tracked as issues with the
 The tests script a small toy repo (a real fix, a docs-only commit, a refactor
 and a fake fix). They check that oracle scores 100% and noop 0% on both
 backends, and replay a set of cheating agents to check that none of them scores.
+
+## License
+
+hindfix is **source-available** under the [Functional Source License, Version
+1.1, ALv2 Future License](LICENSE.md) (FSL-1.1-ALv2). It is not "open source"
+in the OSI sense, but each release becomes Apache 2.0 two years after it is
+published.
+
+In plain words (the license text is what counts):
+
+- You can use, copy, modify and redistribute hindfix for any purpose other than
+  a competing commercial product or service: running it on your own code, in
+  your own CI, inside your company, for research or teaching, or as a
+  consultant for a client.
+- You can't offer hindfix, or something substantially similar built from it, as
+  a commercial product or service, e.g. a hosted benchmarking service.
+- Two years after each release, that release is also available under Apache 2.0
+  with no such limit.
+
+Contributions need agreement that they can be relicensed; details will come
+with a CONTRIBUTING file before the repository is public.

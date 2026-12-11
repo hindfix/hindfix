@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,6 +8,8 @@ version = "0.1.0"
 description = "Turn a Git repo's own bug-fix history into a benchmark for coding agents"
 requires-python = ">=3.11"
 readme = "README.md"
+license = "FSL-1.1-ALv2"
+license-files = ["LICENSE.md"]
 authors = [{ name = "dotcomaki" }]
 keywords = ["benchmark", "coding agents", "llm", "evaluation", "git"]
 classifiers = [
