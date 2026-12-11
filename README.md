@@ -73,15 +73,17 @@ your own runs on your own machine or CI; don't put it in a shared service.
 
 ### Python: tomlkit
 
-Claude Code (Sonnet) on [tomlkit](https://github.com/python-poetry/tomlkit),
-30 bug fixes from its history, in Docker behind the network allowlist:
+Claude Code with Sonnet and with Haiku on
+[tomlkit](https://github.com/python-poetry/tomlkit), 30 bug fixes from its
+history, in Docker behind the network allowlist:
 
-| Agent | Bug report it was given | Resolved | Strong tests only |
-| --- | --- | ---: | ---: |
-| claude | symptom-only description (`describe`) | **21/30 (70%)** | 6/10 (60%) |
-| claude | the fix's commit message (two runs) | 26/30 and 27/30 (90%) | |
-| oracle | applies the real fix: must be 100% | 30/30 (100%) | 10/10 |
-| noop | changes nothing: must be 0% | 0/30 (0%) | 0/10 |
+| Agent | Bug report it was given | Resolved | Strong tests only | Cost | Median time |
+| --- | --- | ---: | ---: | ---: | ---: |
+| claude (Sonnet) | symptom-only description (`describe`) | **21/30 (70%)** | 6/10 (60%) | $1.62 | 18.5 s |
+| haiku (Haiku) | symptom-only description (`describe`) | **21/30 (70%)** | 5/10 (50%) | $0.22 | 36.4 s |
+| claude (Sonnet) | the fix's commit message (two runs) | 26/30 and 27/30 (90%) | | | |
+| oracle | applies the real fix: must be 100% | 30/30 (100%) | 10/10 | | |
+| noop | changes nothing: must be 0% | 0/30 (0%) | 0/10 | | |
 
 What the extra checks showed:
 
@@ -92,7 +94,11 @@ What the extra checks showed:
   have tests that reject at least 80% of deliberately broken versions of the
   real fix (19 weak, 1 unmeasured). 14 of Claude's 21 passes are on weak tasks,
   so the report marks them unverified; on the 10 strong tasks it fixed 6.
-- The symptom-only run cost $1.62 at API prices, median 18.5 seconds a task.
+- **The cheaper model tied.** Haiku fixed 21/30 too, at about a seventh of
+  Sonnet's cost (API prices), though it took twice as long per task. They
+  solved 19 of the same bugs and 2 different ones each; on the strong tasks
+  Sonnet led by one, 6 to 5. That's one run of each, so a one-task gap is
+  noise. On this repo, the cheaper model is worth trying.
 
 The HTML report has the standings, every run's score, a task-by-task grid with
 each patch and log, and the caveats.
