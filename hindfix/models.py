@@ -5,6 +5,7 @@ rerun independently.
 """
 from __future__ import annotations
 
+import datetime
 import fnmatch
 import json
 import re
@@ -359,6 +360,32 @@ class AgentConfig:
     # Commands baked (as root) into the agent's image on the docker backend, before `setup`.
     # Ignored by the local backend, so one agent definition serves both.
     docker_setup: list[str] = field(default_factory=list)
+    # The model's training cutoff, "YYYY-MM-DD". The report splits this agent's
+    # score into fixes on or before it (possibly memorised) and fixes after it.
+    cutoff: str | None = None
+
+    def __post_init__(self) -> None:
+        self.cutoff = parse_cutoff(self.cutoff, self.name)
+
+
+CUTOFF_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def parse_cutoff(value: Any, agent: str = "") -> str | None:
+    """A training cutoff as "YYYY-MM-DD", or None. Accepts a TOML date
+    (cutoff = 2026-03-01, unquoted) too. Raises ValueError otherwise."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime.date) and not isinstance(value, datetime.datetime):
+        return value.isoformat()
+    where = f"[agents.{agent}] " if agent else ""
+    if isinstance(value, str) and CUTOFF_RE.match(value):
+        try:
+            datetime.date.fromisoformat(value)
+            return value
+        except ValueError:
+            pass
+    raise ValueError(f'{where}cutoff must be a date written "YYYY-MM-DD", e.g. "2026-03-01"; got {value!r}')
 
 
 @dataclass

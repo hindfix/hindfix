@@ -12,9 +12,12 @@ from hindfix.models import (
     REJECT_INSTALL_FAILED,
     STATUS_REJECTED,
     STATUS_VALID,
+    AgentConfig,
+    Config,
     RepoMeta,
     Result,
     Task,
+    load_config,
     run_artifact_name,
     runs_dir,
 )
@@ -334,3 +337,171 @@ def test_fraction():
     assert report.fraction(3, 10) == "3/10 (30%)"
     assert report.fraction(0, 0) == "0/0 (0%)"
     assert report.fraction(2, 3) == "2/3 (67%)"
+
+
+# ---------------------------------------------------------------- training cutoff
+# Fixture fix dates: t1 2026-01-15, t2 2026-02-15, t3 2026-03-15. claude ran t1 (pass) and t2 (error).
+
+
+def _cfg(**cutoffs: str | None) -> Config:
+    return Config(agents={name: AgentConfig(name=name, cmd="true", cutoff=c) for name, c in cutoffs.items()})
+
+
+def _section(md: str, title: str) -> str:
+    return md.split(f"## {title}", 1)[1].split("\n## ", 1)[0]
+
+
+def _without_timestamp(text: str) -> str:
+    return re.sub(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC", "", text)
+
+
+def test_no_cutoff_report_unchanged(state: Path):
+    """No hindfix.toml, or agents without a cutoff: no cutoff section, warning or filter note."""
+    plain = [_without_timestamp(p.read_text()) for p in report.write_report()]
+    no_cutoff = [_without_timestamp(p.read_text()) for p in report.write_report(config=_cfg(claude=None))]
+    assert plain == no_cutoff
+    for text in plain:
+        assert "Training cutoff" not in text and "Warning" not in text and "--after-cutoff is on" not in text
+    ctx = report.build_context(Path(".hindfix"))
+    assert ctx["cutoff_rows"] == [] and ctx["cutoff_warnings"] == [] and ctx["cutoff_filter_text"] == ""
+
+
+def test_cutoff_split_counts(state: Path):
+    md_path, html_path = report.write_report(config=_cfg(claude="2026-02-01"))
+    md = md_path.read_text()
+    section = _section(md, "Training cutoff")
+    rows = [ln for ln in section.splitlines() if ln.startswith("| claude")]
+    assert rows == ["| claude | 2026-02-01 | 1/1 (100%) | 0/1 (0%) | 0 |  |"]
+    assert "Warning" not in md  # 1 before, 1 after: not "most"
+    assert "| oracle" not in section and "| noop" not in section  # built-ins have no cutoff
+    assert _scoreboard_rows(md)["claude"][1] == "1/2 (50%)"  # the scoreboard itself is unchanged
+    html = html_path.read_text()
+    assert "<h2>Training cutoff</h2>" in html and "most tasks predate" not in html
+    assert _parse(html).tags.count("table") == 3
+
+
+def test_cutoff_day_itself_counts_as_before(state: Path):
+    ctx = report.build_context(Path(".hindfix"), cutoffs={"claude": "2026-02-15"})
+    (row,) = ctx["cutoff_rows"]
+    assert (row.before, row.after) == ("1/2 (50%)", "no tasks")
+
+
+def test_cutoff_warning_when_most_tasks_predate(state: Path):
+    md_path, html_path = report.write_report(config=_cfg(claude="2026-03-01"))
+    md = md_path.read_text()
+    assert "| claude | 2026-03-01 | 1/2 (50%) | no tasks | 0 | **most tasks predate the cutoff** |" in md
+    warning = "claude: 2 of 2 dated tasks were fixed on or before its training cutoff (2026-03-01)"
+    assert f"**Warning:** {warning}" in md.split("## Scoreboard")[0]  # in the header, not only the table
+    html = html_path.read_text()
+    assert f"Warning: {warning}" in html and "most tasks predate the cutoff" in html
+    _parse(html)
+
+
+def test_hints_entry_shares_the_agent_cutoff(state: Path):
+    _write_run("20260103T000000Z", [
+        Result(run_id="20260103T000000Z", task_id="toy__00000003", agent="claude+hints", resolved=True,
+               f2p_total=1, f2p_passed=1),
+    ])
+    ctx = report.build_context(Path(".hindfix"), cutoffs={"claude": "2026-02-01"})
+    by = {c.agent: c for c in ctx["cutoff_rows"]}
+    assert (by["claude+hints"].before, by["claude+hints"].after) == ("no tasks", "1/1 (100%)")
+
+
+def test_undated_tasks_excluded_and_counted(state: Path):
+    t6 = _task(6, STATUS_VALID)
+    t6.fix_date = ""
+    t6.save()
+    run = "20260103T000000Z"
+    _write_run(run, [
+        Result(run_id=run, task_id=t6.task_id, agent="claude", resolved=True, f2p_total=1, f2p_passed=1),
+        Result(run_id=run, task_id=t6.task_id, agent="oracle", resolved=True, f2p_total=1, f2p_passed=1),
+    ])
+    ctx = report.build_context(Path(".hindfix"), cutoffs={"claude": "2026-02-01"})
+    (row,) = ctx["cutoff_rows"]
+    assert (row.before, row.after, row.unknown) == ("1/1 (100%)", "0/1 (0%)", 1)
+    ctx = report.build_context(Path(".hindfix"), cutoffs={"claude": "2026-02-01"}, after_cutoff=True)
+    assert "2 of 4 tasks remain; 1 without a fix date excluded." in ctx["cutoff_filter_text"]
+    assert t6.task_id not in [t.task_id for t in ctx["tasks"]]
+
+
+def test_after_cutoff_filters(state: Path):
+    md_path, html_path = report.write_report(after_cutoff=True, config=_cfg(claude="2026-02-01"))
+    md = md_path.read_text()
+    note = ("Filter --after-cutoff is on: only fixes dated after 2026-02-01 (the cutoff of claude, the latest "
+            "among the compared agents). 2 of 3 tasks remain.")
+    assert f"**{note}**" in md
+    assert note in html_path.read_text()
+    rows = _scoreboard_rows(md)
+    assert rows["oracle"][1] == "2/2 (100%)"
+    assert rows["noop"][1] == "0/2 (0%)"
+    assert rows["claude"][1] == "0/1 (0%)"
+    assert "toy__00000001" not in md and "toy__00000002" in md and "toy__00000003" in md
+    assert "| claude | 2026-02-01 | no tasks | 0/1 (0%) | 0 |  |" in md
+    # the latest cutoff among the compared agents wins
+    ctx = report.build_context(Path(".hindfix"), cutoffs={"claude": "2026-02-01", "noop": "2026-03-01"},
+                               after_cutoff=True)
+    assert [t.task_id for t in ctx["tasks"]] == ["toy__00000003"]
+    assert "after 2026-03-01 (the cutoff of noop," in ctx["cutoff_filter_text"]
+    # a cutoff for an agent that isn't in the runs doesn't count
+    ctx = report.build_context(Path(".hindfix"), cutoffs={"claude": "2026-02-01", "other": "2026-12-01"},
+                               after_cutoff=True)
+    assert len(ctx["tasks"]) == 2
+
+
+def test_after_cutoff_nothing_left(state: Path):
+    md_path, html_path = report.write_report(after_cutoff=True, config=_cfg(claude="2026-06-01"))
+    for p in (md_path, html_path):
+        text = p.read_text()
+        assert "0 of 3 tasks remain" in text
+        assert "No tasks left to score: none of the 3 tasks run has a fix dated after 2026-06-01" in text
+        assert "No runs yet" not in text
+        assert "No tasks after the training cutoff" in text
+    _parse(html_path.read_text())
+
+
+def test_after_cutoff_without_any_cutoff(state: Path):
+    md = report.write_report(after_cutoff=True)[0].read_text()
+    assert "no compared agent has a cutoff in hindfix.toml, so nothing was filtered: 3 tasks scored" in md
+    assert _scoreboard_rows(md)["oracle"][1] == "3/3 (100%)"
+
+
+def test_cutoff_percentages_have_counts(state: Path):
+    for p in report.write_report(after_cutoff=True, config=_cfg(claude="2026-02-01")):
+        text = re.sub(r"<style>.*?</style>", "", p.read_text(), flags=re.S)
+        for m in re.finditer(r"\d+%", text):
+            before = text[max(0, m.start() - 12) : m.start()]
+            assert re.search(r"\d+/\d+ \($", before), f"bare percentage in {p.name}: {before!r}{m.group()}"
+
+
+def test_cli_after_cutoff(state: Path):
+    from typer.testing import CliRunner
+    from hindfix.cli import app
+
+    Path("hindfix.toml").write_text('[agents.claude]\ncmd = "true"\ncutoff = "2026-02-01"\n')
+    res = CliRunner().invoke(app, ["report", "--after-cutoff"])
+    assert res.exit_code == 0, res.output
+    assert "2 of 3 tasks remain" in Path(".hindfix/report.md").read_text()
+    Path("hindfix.toml").write_text('[agents.claude]\ncmd = "true"\ncutoff = "early 2026"\n')
+    res = CliRunner().invoke(app, ["report"])
+    assert res.exit_code == 2
+    assert '[agents.claude] cutoff must be a date written "YYYY-MM-DD"' in res.output
+
+
+def test_cutoff_config(tmp_path: Path):
+    p = tmp_path / "hindfix.toml"
+    p.write_text('[agents.a]\ncmd = "true"\ncutoff = "2026-03-01"\n[agents.b]\ncmd = "true"\ncutoff = 2025-12-31\n'
+                 '[agents.c]\ncmd = "true"\n')
+    agents = load_config(p).agents
+    assert agents["a"].cutoff == "2026-03-01"
+    assert agents["b"].cutoff == "2025-12-31"  # an unquoted TOML date works too
+    assert agents["c"].cutoff is None
+    for bad in ('"2026-3-1"', '"2026-02-30"', '"March 2026"', '"2026-03-01T00:00:00"', "2026"):
+        p.write_text(f'[agents.a]\ncmd = "true"\ncutoff = {bad}\n')
+        with pytest.raises(ValueError, match=r'\[agents\.a\] cutoff must be a date written "YYYY-MM-DD"'):
+            load_config(p)
+
+
+def test_shipped_config_sets_no_cutoff():
+    cfg = load_config(Path(__file__).parent.parent / "hindfix.toml")
+    assert "claude" in cfg.agents
+    assert all(a.cutoff is None for a in cfg.agents.values())

@@ -63,13 +63,14 @@ On a Mac without Docker Desktop: `brew install colima docker && colima start`.
 hindfix mine <repo-path-or-url> [--since 2025-06-01] [--max-commits 500] [--no-keyword-filter]
 hindfix validate [--limit N] [--sandbox docker]      # stops once N tasks are valid
 hindfix run --agent NAME [--agent NAME ...] [--limit 10] [--task ID ...] [--hints] [--sandbox docker]
-hindfix report
+hindfix report [--after-cutoff]
 hindfix all <repo-path-or-url> --agent NAME [--limit 10] [--sandbox docker]
 ```
 
 | Option | Use it to |
 | --- | --- |
 | `--since DATE` | keep only fixes newer than the model's training data |
+| `--after-cutoff` | score only fixes dated after every compared agent's `cutoff` (see [Agents](#agents)) |
 | `--task ID` | rerun specific tasks |
 | `--hints` | also tell the agent the hidden tests' names and the function signatures they call, never the test code; scored as a separate entry, e.g. `claude+hints` (Python repos only) |
 | `--sandbox` | choose `local` or `docker` for this command, overriding `hindfix.toml` |
@@ -128,12 +129,19 @@ setup = []          # commands run first; on docker, baked into the image
 docker_setup = []   # docker only: installs into the image, e.g. the agent's CLI
 home = "temp"       # local only: "host" keeps your real HOME, for CLIs that keep their login there
 timeout_s = 900
+# cutoff = "2026-03-01"   # the model's training cutoff, "YYYY-MM-DD"
 ```
 
 The agent runs in the workspace and must edit files and exit. It sees only the
 variables named in `env`, plus `HINDFIX_WORKSPACE` and `HINDFIX_PROMPT_FILE`. If
 it prints JSON with `total_cost_usd`, `num_turns` and `usage`, hindfix records
 cost, turns and tokens.
+
+With a `cutoff`, the report scores the agent separately on fixes dated on or
+before it (the model may have memorised them) and after it, and warns when most
+of its tasks predate it. `hindfix report --after-cutoff` scores only fixes newer
+than every compared agent's cutoff. Use a cutoff the model's maker has
+published; the shipped claude agent sets none.
 
 The shipped **claude** agent runs Claude Code headless with your CLAUDE.md,
 plugins, hooks, MCP servers and user settings turned off, and a $1 budget cap
@@ -234,7 +242,7 @@ only `~/.cache/hindfix`. Next, most useful first (tracked as issues with the
 
 - Commit messages can describe the fix, so a task's statement may give it away.
 - Public repositories may be in a model's training data. Fix dates are shown;
-  use `--since`.
+  use `--since`, or set each agent's `cutoff` and use `report --after-cutoff`.
 - Costs reported on a subscription login are estimates, not charges.
 
 ## Development

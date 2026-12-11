@@ -44,12 +44,17 @@ pids_limit = 2048
 #              for CLIs that keep their login there). Local backend only.
 #   timeout_s  wall clock for setup + cmd; on timeout the process group gets
 #              SIGINT, then SIGTERM, then SIGKILL.
+#   cutoff     the model's training cutoff, "YYYY-MM-DD". The report splits the
+#              score into fixes on or before it vs after it, and warns when most
+#              tasks predate it; `hindfix report --after-cutoff` scores only
+#              fixes after every compared agent's cutoff. Optional.
 # If the agent prints JSON with total_cost_usd / num_turns / usage, hindfix records them.
 #
 # Example for another CLI agent:
 # [agents.mine]
 # cmd = 'my-agent --task "$(cat "$HINDFIX_PROMPT_FILE")" --yes'
 # env = ["MY_AGENT_API_KEY"]
+# cutoff = "2026-03-01"
 
 # Claude Code, headless. Local backend: uses the subscription login on this
 # machine (home = "host"). Docker backend: the login can't be reached in the

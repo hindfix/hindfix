@@ -19,9 +19,11 @@ from markupsafe import Markup, escape
 from .models import (
     STATUS_REJECTED,
     STATUS_VALID,
+    Config,
     RepoMeta,
     Result,
     Task,
+    load_config,
     load_results,
     load_tasks,
     runs_dir,
@@ -39,7 +41,8 @@ CAVEATS = [
     (
         "Memorised fixes",
         "Public repositories may be in a model's training data. Fix dates are shown; "
-        "use `--since` to restrict mining to recent commits.",
+        "use `--since` to restrict mining to recent commits, or give each agent a `cutoff` in hindfix.toml "
+        "to split its score at the model's training cutoff (and `report --after-cutoff` to score only newer fixes).",
     ),
     (
         "Agents editing tests",
@@ -126,6 +129,20 @@ class AgentRow:
     builtin: bool = False  # oracle/noop: calibration, not contestants
 
 
+@dataclass
+class CutoffRow:
+    """One agent's score split at its training cutoff (latest result per task)."""
+
+    agent: str
+    cutoff: str
+    before: str  # fixes dated on or before the cutoff: the model may have seen them
+    after: str  # fixes dated after the cutoff
+    before_n: int
+    after_n: int
+    unknown: int  # tasks without a usable fix date: on neither side
+    warn: bool  # most dated tasks predate the cutoff
+
+
 def fraction(n: int, d: int) -> str:
     """Always "n/d (p%)"; percent rounded to the nearest integer."""
     pct = round(100 * n / d) if d else 0
@@ -157,6 +174,61 @@ def _first_line(text: str, limit: int = 120) -> str:
 
 def _fix_date(iso: str) -> str:
     return (iso or "")[:10] or UNKNOWN
+
+
+def _fix_day(iso: str) -> str | None:
+    """The fix commit's date as "YYYY-MM-DD", or None when missing or malformed."""
+    day = (iso or "")[:10]
+    try:
+        datetime.strptime(day, "%Y-%m-%d")
+    except ValueError:
+        return None
+    return day
+
+
+def _cutoff_of(agent: str, cutoffs: dict[str, str]) -> str | None:
+    """An agent's cutoff; "claude+hints" is the claude model, so it shares claude's."""
+    if agent in cutoffs:
+        return cutoffs[agent]
+    if agent.endswith("+hints"):
+        return cutoffs.get(agent[: -len("+hints")])
+    return None
+
+
+def _score(results: list[Result]) -> str:
+    if not results:
+        return "no tasks"
+    return fraction(sum(status_of(r) == "pass" for r in results), len(results))
+
+
+def _cutoff_rows(agents: list[str], latest: dict, tasks: dict[str, Task], cutoffs: dict[str, str]) -> list[CutoffRow]:
+    rows = []
+    for a in agents:
+        cutoff = _cutoff_of(a, cutoffs)
+        if cutoff is None:
+            continue
+        before, after, unknown = [], [], 0
+        for (tid, ag), (_, r) in latest.items():
+            if ag != a:
+                continue
+            day = _fix_day(tasks[tid].fix_date)
+            if day is None:
+                unknown += 1
+            elif day <= cutoff:
+                before.append(r)
+            else:
+                after.append(r)
+        rows.append(CutoffRow(
+            agent=a, cutoff=cutoff, before=_score(before), after=_score(after),
+            before_n=len(before), after_n=len(after), unknown=unknown,
+            warn=len(before) > len(after),
+        ))
+    return rows
+
+
+def _cutoff_warning(c: CutoffRow) -> str:
+    return (f"{c.agent}: {c.before_n} of {c.before_n + c.after_n} dated tasks were fixed on or before its "
+            f"training cutoff ({c.cutoff}); its score may reflect memorised fixes.")
 
 
 def _short(sha: str) -> str:
@@ -255,7 +327,10 @@ def _harness_check(rows: list[AgentRow]) -> dict | None:
     return {"ok": all(c[2] for c in checks), "checks": checks}
 
 
-def build_context(out_dir: Path) -> dict:
+def build_context(out_dir: Path, cutoffs: dict[str, str] | None = None, after_cutoff: bool = False) -> dict:
+    """cutoffs: agent name -> training cutoff "YYYY-MM-DD". after_cutoff: score
+    only tasks fixed after every compared agent's cutoff."""
+    cutoffs = cutoffs or {}
     try:
         meta: RepoMeta | None = RepoMeta.load()
     except (FileNotFoundError, TypeError, ValueError):
@@ -270,6 +345,26 @@ def build_context(out_dir: Path) -> dict:
     run_ids, history = collect_history()
     valid_ids = {t.task_id for t in valid}
     history = {k: v for k, v in history.items() if k[0] in valid_ids}
+
+    # --after-cutoff: keep only tasks fixed after the latest cutoff among the compared agents
+    cutoff_filter = None
+    if after_cutoff:
+        compared = sorted({agent for _, agent in history})
+        dated = {a: c for a in compared if (c := _cutoff_of(a, cutoffs))}
+        ran = [t for t in valid if any((t.task_id, a) in history for a in compared)]
+        cutoff_filter = {"threshold": None, "agents": [], "tasks_before": len(ran), "remaining": len(ran),
+                         "undated": 0}
+        if dated:
+            threshold = max(dated.values())
+            keep = {t.task_id for t in ran if (d := _fix_day(t.fix_date)) is not None and d > threshold}
+            history = {k: v for k, v in history.items() if k[0] in keep}
+            cutoff_filter.update(
+                threshold=threshold,
+                agents=sorted(a for a, c in dated.items() if c == threshold),
+                remaining=len(keep),
+                undated=sum(_fix_day(t.fix_date) is None for t in ran),
+            )
+
     latest = {k: v[-1] for k, v in history.items()}
 
     agents = sorted({agent for _, agent in latest})
@@ -336,9 +431,16 @@ def build_context(out_dir: Path) -> dict:
             cells.append(Cell(st, label, detail, _links(run_dir, r, out_dir), mixed))
         task_rows.append(TaskRow(t.task_id, _fix_date(t.fix_date), _first_line(t.statement), cells))
 
+    cutoff_rows = _cutoff_rows(agent_order, latest, {t.task_id: t for t in valid}, cutoffs)
+    empty_message = "No runs yet."
+    if cutoff_filter and cutoff_filter["threshold"] and not cutoff_filter["remaining"]:
+        empty_message = (f"No tasks left to score: none of the {cutoff_filter['tasks_before']} tasks run has a fix "
+                         f"dated after {cutoff_filter['threshold']}, the latest training cutoff among the compared "
+                         "agents. Run without --after-cutoff, or mine newer fixes.")
+
     fix_dates = sorted(_fix_date(t.fix_date) for t in reported if t.fix_date)
     return {
-        "headline": _headline(rows),
+        "headline": _headline(rows) if rows or empty_message == "No runs yet." else "No tasks after the training cutoff",
         "harness": _harness_check(rows),
         "fix_span": f"{fix_dates[0]} to {fix_dates[-1]}" if fix_dates else UNKNOWN,
         "fix_dates": (fix_dates[0], fix_dates[-1]) if fix_dates else None,
@@ -357,8 +459,26 @@ def build_context(out_dir: Path) -> dict:
         "agents": agent_order,
         "scoreboard": rows,
         "tasks": task_rows,
+        "cutoff_rows": cutoff_rows,
+        "cutoff_warnings": [_cutoff_warning(c) for c in cutoff_rows if c.warn],
+        "cutoff_filter_text": _cutoff_filter_text(cutoff_filter),
+        "empty_message": empty_message,
         "caveats": _with_sandbox_caveat(CAVEATS, {r.sandbox for _, r in latest.values() if r.agent not in BUILTIN_AGENTS}),
     }
+
+
+def _cutoff_filter_text(f: dict | None) -> str:
+    if f is None:
+        return ""
+    if f["threshold"] is None:
+        return ("Filter --after-cutoff is on, but no compared agent has a cutoff in hindfix.toml, "
+                f"so nothing was filtered: {f['tasks_before']} tasks scored.")
+    text = (f"Filter --after-cutoff is on: only fixes dated after {f['threshold']} "
+            f"(the cutoff of {', '.join(f['agents'])}, the latest among the compared agents). "
+            f"{f['remaining']} of {f['tasks_before']} tasks remain")
+    if f["undated"]:
+        text += f"; {f['undated']} without a fix date excluded"
+    return text + "."
 
 
 # ---------------------------------------------------------------- markdown
@@ -383,6 +503,10 @@ def render_markdown(ctx: dict) -> str:
         h = ctx["harness"]
         parts = ", ".join(f"{n} {f}" + ("" if ok else f" ({e})") for n, f, ok, e in h["checks"])
         L += [("Harness check passed: " if h["ok"] else "**Harness check FAILED, scores can't be trusted:** ") + parts, ""]
+    if ctx["cutoff_filter_text"]:
+        L += [f"**{_md(ctx['cutoff_filter_text'])}**", ""]
+    for w in ctx["cutoff_warnings"]:
+        L += [f"**Warning:** {_md(w)}", ""]
     L += [
         f"- **Fixes dated:** {ctx['fix_span']}",
         f"- **Source:** {_md(ctx['source'])}",
@@ -402,7 +526,7 @@ def render_markdown(ctx: dict) -> str:
 
     L += ["## Scoreboard", ""]
     if not ctx["scoreboard"]:
-        L += ["No runs yet.", ""]
+        L += [_md(ctx["empty_message"]), ""]
     else:
         L += _md_table(
             ["Agent", "Resolved", "Pass rate (all attempts)", "Per run", "Tests fixed", "Median duration (s)",
@@ -414,6 +538,22 @@ def render_markdown(ctx: dict) -> str:
             right={1, 2, 3, 4, 5, 6, 7, 8, 9},
         )
         L.append("")
+
+        if ctx["cutoff_rows"]:
+            L += ["## Training cutoff", "",
+                  "Agents with a `cutoff` in hindfix.toml, scored separately on fixes dated on or before "
+                  "the model's training cutoff (it may have seen them) and on fixes after it. "
+                  "Tasks without a fix date count on neither side.", ""]
+            L += _md_table(
+                ["Agent", "Cutoff", "Resolved, fixed on or before", "Resolved, fixed after", "No fix date", "Note"],
+                [
+                    [_md(c.agent), c.cutoff, c.before, c.after, str(c.unknown),
+                     "**most tasks predate the cutoff**" if c.warn else ""]
+                    for c in ctx["cutoff_rows"]
+                ],
+                right={2, 3, 4},
+            )
+            L.append("")
 
         L += ["## Tasks", ""]
 
@@ -469,10 +609,13 @@ def render_html(ctx: dict) -> str:
 # ---------------------------------------------------------------- entry point
 
 
-def write_report(out_dir: Path | None = None) -> list[Path]:
+def write_report(out_dir: Path | None = None, after_cutoff: bool = False, config: Config | None = None) -> list[Path]:
+    """config: agent cutoffs come from here; default: ./hindfix.toml."""
     out_dir = Path(out_dir) if out_dir is not None else state_dir()
+    config = config or load_config()
+    cutoffs = {name: a.cutoff for name, a in config.agents.items() if a.cutoff}
     out_dir.mkdir(parents=True, exist_ok=True)
-    ctx = build_context(out_dir)
+    ctx = build_context(out_dir, cutoffs=cutoffs, after_cutoff=after_cutoff)
     md = out_dir / "report.md"
     html = out_dir / "report.html"
     md.write_text(render_markdown(ctx))

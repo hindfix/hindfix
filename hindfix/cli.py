@@ -10,10 +10,18 @@ app = typer.Typer(add_completion=False, no_args_is_help=True, help=__doc__)
 SANDBOX_HELP = "Override [sandbox] backend: local or docker."
 
 
-def _config(sandbox: Optional[str]):
+def _load_config():
     from . import models
 
-    cfg = models.load_config()
+    try:
+        return models.load_config()
+    except ValueError as e:  # e.g. a malformed cutoff: say what is wrong, no traceback
+        typer.echo(f"hindfix.toml: {e}", err=True)
+        raise typer.Exit(2)
+
+
+def _config(sandbox: Optional[str]):
+    cfg = _load_config()
     if sandbox:
         if sandbox not in ("local", "docker"):
             raise typer.BadParameter("use local or docker", param_hint="--sandbox")
@@ -66,11 +74,15 @@ def run(
 
 
 @app.command()
-def report() -> None:
+def report(
+    after_cutoff: bool = typer.Option(
+        False, "--after-cutoff",
+        help="Score only tasks fixed after every compared agent's training cutoff ([agents.<name>] cutoff)."),
+) -> None:
     """Write report.md and report.html."""
     from . import report as report_mod
 
-    paths = report_mod.write_report()
+    paths = report_mod.write_report(after_cutoff=after_cutoff, config=_load_config())
     for p in paths:
         typer.echo(f"wrote {p}")
 
@@ -89,7 +101,7 @@ def all_(
     mine(repo, max_commits=max_commits, since=since, keyword_filter=keyword_filter)
     validate(limit=limit, sandbox=sandbox)
     run(agent=agent, limit=limit, task=None, hints=False, sandbox=sandbox)
-    report()
+    report(after_cutoff=False)
 
 
 if __name__ == "__main__":

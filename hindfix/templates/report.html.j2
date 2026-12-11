@@ -46,6 +46,7 @@ h1 { margin: 0; font-size: clamp(32px, 4.4vw, 50px); line-height: 1.05; letter-s
 .check { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; margin: 0; font-size: 15px; }
 .check b { font-weight: 650; }
 .check .ok { color: var(--band-ink); }
+.warn { color: var(--fail-fg); font-weight: 650; }
 .check .bad { background: var(--bg); color: var(--fail-fg); padding: 2px 10px; border-radius: 4px; font-weight: 650; }
 h2 { margin: 0 0 4px; font-size: 24px; letter-spacing: -0.01em; }
 .lede { margin: 0 0 18px; color: var(--muted); max-width: 70ch; }
@@ -130,6 +131,12 @@ h3 { margin: 0 0 12px; font-size: 17px; }
       {% for name, frac, ok, expect in harness.checks %}<span>{{ name }} {{ frac }}{% if not ok %} ({{ expect }}){% endif %}</span>{% endfor %}
     </p>
     {% endif %}
+    {% if cutoff_filter_text %}
+    <p class="check"><b>{{ cutoff_filter_text }}</b></p>
+    {% endif %}
+    {% for w in cutoff_warnings %}
+    <p class="check"><span class="bad">Warning: {{ w }}</span></p>
+    {% endfor %}
   </div>
 </header>
 
@@ -138,7 +145,7 @@ h3 { margin: 0 0 12px; font-size: 17px; }
     <h2>Standings</h2>
     <p class="lede">Share of tasks each agent resolved: every fail-to-pass test now passes and no pass-to-pass test broke. Resolved counts each task's latest attempt; pass rate counts every attempt, and per run lists each run's own score, so repeated runs show how much a score moves. Tests fixed counts partial progress across all tasks. oracle applies the real fix and noop changes nothing; they bound the scale.</p>
     {% if not scoreboard %}
-    <p class="empty">No runs yet.</p>
+    <p class="empty">{{ empty_message }}</p>
     {% else %}
     <div class="scroll">
     <table class="scoreboard">
@@ -168,6 +175,34 @@ h3 { margin: 0 0 12px; font-size: 17px; }
     {% endif %}
   </div>
 </section>
+
+{% if cutoff_rows %}
+<section class="band">
+  <div class="inner">
+    <h2>Training cutoff</h2>
+    <p class="lede">Agents with a <code>cutoff</code> in hindfix.toml, scored separately on fixes dated on or before the model's training cutoff (it may have seen them) and on fixes after it. Tasks without a fix date count on neither side.</p>
+    <div class="scroll">
+    <table class="cutoffs">
+      <thead><tr>
+        <th>Agent</th><th class="num">Cutoff</th><th class="num">Resolved, fixed on or before</th><th class="num">Resolved, fixed after</th><th class="num">No fix date</th><th>Note</th>
+      </tr></thead>
+      <tbody>
+      {% for c in cutoff_rows %}
+        <tr>
+          <td class="agent">{{ c.agent }}</td>
+          <td class="num">{{ c.cutoff }}</td>
+          <td class="num">{{ c.before }}</td>
+          <td class="num score">{{ c.after }}</td>
+          <td class="num">{{ c.unknown }}</td>
+          <td>{% if c.warn %}<span class="warn">most tasks predate the cutoff</span>{% endif %}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+  </div>
+</section>
+{% endif %}
 
 {% if tasks %}
 <section class="band">
