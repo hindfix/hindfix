@@ -104,9 +104,12 @@ timeout_s = 180
 # inject_endpoints = ["POST /v1/chat/completions"]
 
 # Claude Code, headless. Docker backend: the login can't be reached in the
-# container; run `claude setup-token` once and export CLAUDE_CODE_OAUTH_TOKEN
-# (passed through below). On docker the agent only gets a placeholder: the
-# proxy holds the token and injects it (inject, default on for it). Local backend (only with allow_unsafe_local /
+# container, so export a key and it is passed through (below): ANTHROPIC_API_KEY
+# (billed to that API account), or CLAUDE_CODE_OAUTH_TOKEN from
+# `claude setup-token` for your own subscription on your own machine or CI.
+# Set only one; if both are set, Claude Code uses the API key. On docker the
+# agent only gets a placeholder: the proxy holds the key and injects it
+# (inject, on by default for these two). Local backend (only with allow_unsafe_local /
 # --unsafe-local): uses the subscription login on this machine (home = "host"). The CLI comes from Anthropic's signed apt repo.
 # Flags checked against claude 2.1.341 --help and code.claude.com docs:
 #   --safe-mode                 no CLAUDE.md, skills, plugins, hooks, MCP; auth still works
@@ -131,6 +134,7 @@ cmd = '''claude -p "$(cat "$HINDFIX_PROMPT_FILE")" \
   --permission-mode acceptEdits --permission-prompts none \
   --no-session-persistence --output-format json --max-budget-usd 1 < /dev/null'''
 env = [
+  "ANTHROPIC_API_KEY",
   "CLAUDE_CODE_OAUTH_TOKEN",
   "DISABLE_AUTOUPDATER=1",
   "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
@@ -140,3 +144,56 @@ env = [
 ]
 home = "host"
 timeout_s = 900
+
+# ---------------------------------------------------------------------------
+# Other agents. Uncomment to compare them next to claude. Each run is billed to
+# YOUR API key (OPENAI_API_KEY / GEMINI_API_KEY below); costs are not capped by
+# hindfix, so try `--limit` / a few tasks first. Flags checked against the
+# official docs and source in December 2026 but NOT run end to end: check with
+# `codex exec --help` / `gemini --help` for your installed version.
+#
+# OpenAI Codex CLI (npm i -g @openai/codex). `codex exec` is the headless mode.
+#   --dangerously-bypass-approvals-and-sandbox  no prompts, no Codex sandbox: the
+#                               hindfix container is the sandbox (alias --yolo)
+#   --ignore-user-config        skip $CODEX_HOME/config.toml
+#   --ephemeral                 don't write session files
+#   --skip-git-repo-check       workspace is a git repo, but don't depend on it
+#   --json                      JSONL events; hindfix sums turn.completed usage
+#   -c analytics.enabled=false -c check_for_update_on_startup=false
+# CODEX_API_KEY is what `codex exec` reads for API-key auth; we set it from
+# your OPENAI_API_KEY. Pick the model with -m (use one your key can access).
+# [agents.codex]
+# docker_setup = [
+#   "apt-get update && apt-get install -y --no-install-recommends nodejs npm && rm -rf /var/lib/apt/lists/*",
+#   "npm install -g @openai/codex",
+#   "codex --version",
+# ]
+# cmd = '''CODEX_API_KEY="$OPENAI_API_KEY" codex exec --json --ephemeral \
+#   --ignore-user-config --skip-git-repo-check \
+#   -c analytics.enabled=false -c check_for_update_on_startup=false \
+#   -m gpt-5.5 --dangerously-bypass-approvals-and-sandbox \
+#   "$(cat "$HINDFIX_PROMPT_FILE")" < /dev/null'''
+# env = ["OPENAI_API_KEY"]
+# allow_hosts = ["api.openai.com"]
+# timeout_s = 900
+
+# Google Gemini CLI (npm i -g @google/gemini-cli). -p is headless mode.
+#   --approval-mode yolo        auto-approve all tools (container is the sandbox)
+#   -m                          model (or alias auto/pro/flash/flash-lite)
+#   --output-format stream-json JSONL; the final "result" event has stats.total_tokens
+#                               (no dollar cost is reported)
+# Telemetry and auto-update are switched off in the system settings file
+# (/etc/gemini-cli/settings.json is the Linux default), written at image build.
+# [agents.gemini]
+# docker_setup = [
+#   "apt-get update && apt-get install -y --no-install-recommends nodejs npm && rm -rf /var/lib/apt/lists/*",
+#   "npm install -g @google/gemini-cli",
+#   "mkdir -p /etc/gemini-cli",
+#   '''echo '{"privacy":{"usageStatisticsEnabled":false},"general":{"enableAutoUpdate":false}}' > /etc/gemini-cli/settings.json''',
+#   "gemini --version",
+# ]
+# cmd = '''gemini -p "$(cat "$HINDFIX_PROMPT_FILE")" -m gemini-3.1-pro \
+#   --approval-mode yolo --output-format stream-json < /dev/null'''
+# env = ["GEMINI_API_KEY", "GEMINI_TELEMETRY_ENABLED=false"]
+# allow_hosts = ["generativelanguage.googleapis.com"]
+# timeout_s = 900

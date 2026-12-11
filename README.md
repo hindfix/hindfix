@@ -6,17 +6,20 @@
 
 <p align="center">
   <b>Your bugs are the benchmark.</b><br>
-  Turn a repo's own bug-fix history into a test for coding agents, graded by your own tests.
+  Turn a repo's own bug-fix history into a test for coding agents, graded by your own tests.<br>
+  <a href="https://hindfix.github.io"><b>hindfix.github.io</b></a>
 </p>
 
 <p align="center">
   <img alt="status: alpha" src="https://img.shields.io/badge/status-alpha-D7FF3A?labelColor=111111">
   <img alt="python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-111111">
   <img alt="Python and JavaScript repos" src="https://img.shields.io/badge/repos-Python%20%7C%20JavaScript-111111">
-  <img alt="license FSL-1.1-ALv2" src="https://img.shields.io/badge/license-FSL--1.1--ALv2-111111">
+  <a href="LICENSE"><img alt="license Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-111111"></a>
+  <a href="https://hindfix.github.io"><img alt="website hindfix.github.io" src="https://img.shields.io/badge/website-hindfix.github.io-D7FF3A?labelColor=111111"></a>
 </p>
 
 <p align="center">
+  <a href="https://hindfix.github.io">Website</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#results">Results</a> ·
   <a href="#how-it-works">How it works</a> ·
@@ -42,17 +45,30 @@ Needs Python 3.11+, git, and Docker (on a Mac without Docker Desktop:
 `brew install colima docker && colima start`).
 
 ```sh
-git clone https://github.com/dotcomaki/hindfix.git && cd hindfix
+git clone https://github.com/hindfix/hindfix.git && cd hindfix
 python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
 source .venv/bin/activate
+HINDFIX_DIR=$PWD
 
-# in the repo you want to benchmark (or pass a URL)
+# the agent runs in Docker, so it needs a key: an Anthropic API key, or a
+# token for your own Claude subscription from `claude setup-token`
+export ANTHROPIC_API_KEY=...        # or: export CLAUDE_CODE_OAUTH_TOKEN=...
+
+# in the repo you want to benchmark: copy the example config, which defines
+# the `claude` agent and the Docker sandbox, then run everything
+cd path/to/your/repo
+cp "$HINDFIX_DIR/hindfix.toml" .
 hindfix all . --agent claude --agent oracle --agent noop
 open .hindfix/report.html
 ```
 
 `oracle` and `noop` are built-in controls: they must score 100% and 0%, or the
-run is flagged as untrustworthy.
+run is flagged as untrustworthy. They need no key, so
+`hindfix all . --agent oracle --agent noop` is a free first check that the
+repo's tests work with hindfix.
+
+hindfix never stores, uploads or proxies your key. A subscription token is for
+your own runs on your own machine or CI; don't put it in a shared service.
 
 ## Results
 
@@ -227,7 +243,7 @@ evidence about those wrong fixes, not about every wrong fix.
 
 ## CI / automation
 
-For unattended runs (see [#13](https://github.com/dotcomaki/hindfix/issues/13), a GitHub Action runner):
+For unattended runs (see [#13](https://github.com/hindfix/hindfix/issues/13), a GitHub Action runner):
 
 - **State directory.** `HINDFIX_STATE_DIR` replaces `./.hindfix` for every stage: tasks, runs, `meta.json`, validation logs, `repo` clone and the report files. A relative value is relative to the current directory. Point it at a checked-out state branch or a cache path.
 - **JSON summary.** `hindfix report --json summary.json` (also on `hindfix all`) writes the report's numbers, with any `--after-cutoff` / `--drop-weak` filter applied and recorded under `filters`:
@@ -324,6 +340,28 @@ and export `CLAUDE_CODE_OAUTH_TOKEN`. The token stays with hindfix's proxy: the
 agent only gets a placeholder (see [credential injection](#credential-injection)).
 On the local backend it uses your existing login, but only with the unsafe-local
 opt-in (see [Isolation](#isolation)).
+
+### Other agents (Codex CLI, Gemini CLI)
+
+`hindfix.toml` ships commented-out `[agents.codex]` and `[agents.gemini]`
+examples (Docker backend; each installs its CLI from npm into the agent image
+and may reach only its own API host). Uncomment one and export its key:
+
+| Agent | Key (exported in your shell) | Host allowed |
+|---|---|---|
+| `codex` (`@openai/codex`, `codex exec`) | `OPENAI_API_KEY` | `api.openai.com` |
+| `gemini` (`@google/gemini-cli`, `gemini -p`) | `GEMINI_API_KEY` | `generativelanguage.googleapis.com` |
+
+```
+export OPENAI_API_KEY=...        # or GEMINI_API_KEY
+hindfix run --agent codex
+```
+
+These runs use your own API key and are billed to it; hindfix does not cap
+their spend (claude's `--max-budget-usd` has no equivalent here), so start with
+a few tasks. Codex reports tokens and turns (no cost) and Gemini tokens only
+(no cost or turns). The examples were written from the CLIs' official docs and
+have not been run end to end; check the flags against your installed version.
 
 ## Isolation
 
@@ -538,23 +576,16 @@ The tests script a small toy repo (a real fix, a docs-only commit, a refactor
 and a fake fix). They check that oracle scores 100% and noop 0% on both
 backends, and replay a set of cheating agents to check that none of them scores.
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md): setup, what a good pull request has,
+adding an agent, and the licence of contributions.
+
 ## License
 
-hindfix is **source-available** under the [Functional Source License, Version
-1.1, ALv2 Future License](LICENSE.md) (FSL-1.1-ALv2). It is not "open source"
-in the OSI sense, but each release becomes Apache 2.0 two years after it is
-published.
+hindfix is free and open source under the [Apache License 2.0](LICENSE). Use it,
+change it and ship it, commercially or not, on your own code or a client's. The
+CLI, the GitHub Action and the self-hosted dashboard are and will stay free.
 
-In plain words (the license text is what counts):
-
-- You can use, copy, modify and redistribute hindfix for any purpose other than
-  a competing commercial product or service: running it on your own code, in
-  your own CI, inside your company, for research or teaching, or as a
-  consultant for a client.
-- You can't offer hindfix, or something substantially similar built from it, as
-  a commercial product or service, e.g. a hosted benchmarking service.
-- Two years after each release, that release is also available under Apache 2.0
-  with no such limit.
-
-Contributions need agreement that they can be relicensed; details will come
-with a CONTRIBUTING file before the repository is public.
+A hosted team dashboard (history across repos, alerts on new model releases) is
+coming soon. For an enterprise setup now, email mail@dotcomaki.com.
