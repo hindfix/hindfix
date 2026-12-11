@@ -1,0 +1,69 @@
+# Changelog
+
+## 0.1.0 (2026-12-11)
+
+The first release. hindfix turns a repository's own bug-fix history into a
+benchmark for coding agents: it rewinds the repo to just before each fix, gives
+an agent the bug, and grades the agent's patch with the test the real fix added.
+
+### Commands
+
+- `hindfix init` writes an example `hindfix.toml` (Python, or JavaScript when
+  there's a `package.json`).
+- `mine` finds candidate bug fixes in the git history: commits that change tests
+  and a few source files, and whose message mentions a fix.
+- `validate` keeps only fixes whose new test fails before the fix and passes
+  after it, run twice each way to drop flaky tests.
+- `describe` (optional) replaces the commit message the agent would see with a
+  symptom-only bug report, rewritten by an AI from the linked GitHub issue or
+  the commit.
+- `strength` (optional) breaks each real fix on purpose (partial fixes and small
+  mutations) and scores how many broken versions its tests catch.
+- `run` gives each agent each bug in a fresh sandbox, with no git history and
+  without the fix's tests, then grades its patch.
+- `report` writes `report.md`, `report.html` and, with `--json`, a summary for
+  CI.
+- `all` runs the steps in order.
+
+### Trusting the score
+
+- Built-in controls: `oracle` applies the real fix and must score 100%; `noop`
+  changes nothing and must score 0%. `report` and `all` exit with code 3 when
+  either check fails.
+- Test strength: passes on tasks with weak tests are marked unverified, with
+  `--weak-below` and `--drop-weak` in the report.
+- Training cutoff: give an agent a `cutoff` date to split its score into fixes
+  before and after it (`report --after-cutoff`).
+- Task descriptions: the report splits scores by where each description came
+  from.
+
+### Sandbox (Docker, the default)
+
+- One container per workspace: no root, no Linux capabilities, read-only
+  filesystem, Docker's seccomp and AppArmor profiles, no Docker socket, memory,
+  CPU and process limits, and a disk watchdog (`disk_limit`, default 8g).
+- A network proxy per workspace with an allowlist per phase: package registries
+  while installing, the model API while the agent works, nothing while tests
+  run.
+- The proxy holds the model API key: the agent only ever sees a placeholder,
+  and only the API's own endpoints are allowed.
+- Agents other than `oracle` and `noop` don't run on the unsandboxed `local`
+  backend unless you opt in with `--unsafe-local`.
+
+### Languages and agents
+
+- Python (pip and pytest) and JavaScript/TypeScript (npm and jest by default;
+  set `install` and `test` for others, e.g. pnpm and vitest), both checked end
+  to end, on tomlkit and unjs/ufo.
+- Agents are shell commands in `hindfix.toml`. The example config runs Claude
+  Code headless. Commented examples for OpenAI's Codex CLI and Google's Gemini
+  CLI are included but haven't been run yet.
+
+### Known limits
+
+- Docker is required for anything but the controls. On a Mac, Colima works.
+- Further sandbox hardening is planned: a dedicated Colima VM (#1), gVisor (#2)
+  and user-namespace remapping (#3).
+- Costs reported by agents on a subscription login are estimates, not charges.
+- The GitHub Action (#13) and the hosted team dashboard (#14) are not released
+  yet.

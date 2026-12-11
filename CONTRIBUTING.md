@@ -8,8 +8,7 @@ and fixes are all welcome.
 - **Small fix or docs:** open a pull request directly.
 - **Anything bigger** (a new command, a sandbox change, a new language): open an
   issue first, so we can agree on the approach before you spend time on it.
-- **Security problems:** don't open a public issue. Email mail@dotcomaki.com
-  with the details and we'll reply before anything is published.
+- **Security problems:** don't open a public issue; see [SECURITY.md](SECURITY.md).
 
 ## Development setup
 
