@@ -33,10 +33,10 @@ dev = ["pytest>=8"]
 hindfix = "hindfix.cli:app"
 
 [tool.setuptools]
-packages = ["hindfix"]
+packages = ["hindfix", "hindfix.templates"]
 
 [tool.setuptools.package-data]
-hindfix = ["templates/*.j2"]
+"hindfix.templates" = ["*.j2"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
