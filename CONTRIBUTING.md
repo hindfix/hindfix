@@ -14,7 +14,7 @@ and fixes are all welcome.
 ## Development setup
 
 ```sh
-git clone https://github.com/dotcomaki/hindfix.git && cd hindfix
+git clone https://github.com/hindfix/hindfix.git && cd hindfix
 python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
 source .venv/bin/activate
 pytest -q

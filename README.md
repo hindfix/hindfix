@@ -42,7 +42,7 @@ Needs Python 3.11+, git, and Docker (on a Mac without Docker Desktop:
 `brew install colima docker && colima start`).
 
 ```sh
-git clone https://github.com/dotcomaki/hindfix.git && cd hindfix
+git clone https://github.com/hindfix/hindfix.git && cd hindfix
 python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
 source .venv/bin/activate
 HINDFIX_DIR=$PWD
@@ -240,7 +240,7 @@ evidence about those wrong fixes, not about every wrong fix.
 
 ## CI / automation
 
-For unattended runs (see [#13](https://github.com/dotcomaki/hindfix/issues/13), a GitHub Action runner):
+For unattended runs (see [#13](https://github.com/hindfix/hindfix/issues/13), a GitHub Action runner):
 
 - **State directory.** `HINDFIX_STATE_DIR` replaces `./.hindfix` for every stage: tasks, runs, `meta.json`, validation logs, `repo` clone and the report files. A relative value is relative to the current directory. Point it at a checked-out state branch or a cache path.
 - **JSON summary.** `hindfix report --json summary.json` (also on `hindfix all`) writes the report's numbers, with any `--after-cutoff` / `--drop-weak` filter applied and recorded under `filters`:
