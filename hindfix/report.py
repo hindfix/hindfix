@@ -6,6 +6,7 @@ Only valid tasks with at least one result appear in the per-task table.
 """
 from __future__ import annotations
 
+import json
 import os
 import statistics
 from collections import Counter
@@ -130,6 +131,9 @@ class AgentRow:
     full_runs: list[str] = field(default_factory=list)  # scores of the largest runs only (for the headline)
     runs: int = 0  # runs with at least one result for this agent
     pct: float = 0.0  # resolved share 0-100, for the bar width
+    cost_usd: float | None = None  # sum of the known costs; None when no result has one
+    cost_known: int = 0  # results with a known cost
+    median_s: float | None = None  # median duration in seconds, None without results
     builtin: bool = False  # oracle/noop: calibration, not contestants
 
 
@@ -535,6 +539,10 @@ def build_context(out_dir: Path, cutoffs: dict[str, str] | None = None, after_cu
                 cost=_known_sum([r.cost_usd for r in rs], lambda v: f"${v:,.2f}"),
                 tokens=_known_sum([r.tokens for r in rs], lambda v: f"{v:,}"),
                 pct=round(100 * resolved / len(rs), 1) if rs else 0.0,
+                cost_usd=(round(sum(c for r in rs if (c := r.cost_usd) is not None), 6)
+                          if any(r.cost_usd is not None for r in rs) else None),
+                cost_known=sum(r.cost_usd is not None for r in rs),
+                median_s=round(statistics.median(r.duration_s for r in rs), 1) if rs else None,
                 builtin=a in BUILTIN_AGENTS,
                 pass_rate=fraction(sum(status_of(r) == "pass" for _, r in attempts), len(attempts)),
                 per_run=per_run,
@@ -635,6 +643,8 @@ def build_context(out_dir: Path, cutoffs: dict[str, str] | None = None, after_cu
         "strength_counts": strength_counts,  # None: no task has a score, so no strength section or column
         "strength_rows": strength_rows,
         "weak_below": weak_below,
+        "filters": {"after_cutoff": after_cutoff, "drop_weak": drop_weak, "weak_below": weak_below,
+                    "cutoff_threshold": cutoff_filter["threshold"] if cutoff_filter else None},
         "empty_message": empty_message,
         "caveats": _with_sandbox_caveat(_with_statement_caveat(CAVEATS, reported),{r.sandbox for _, r in latest.values() if r.agent not in BUILTIN_AGENTS}),
     }
@@ -811,12 +821,41 @@ def render_html(ctx: dict) -> str:
     return _env().get_template("report.html.j2").render(**ctx)
 
 
+# ---------------------------------------------------------------- machine-readable summary
+
+
+def control_problems(ctx: dict) -> list[str]:
+    """One line per failed control check (oracle below 100%, noop above 0%); controls not run are no problem."""
+    harness = ctx["harness"]
+    if not harness:
+        return []
+    return [f"{name} resolved {score}, {expected}" for name, score, ok, expected in harness["checks"] if not ok]
+
+
+def summary_dict(ctx: dict) -> dict:
+    """The report's numbers for CI: per agent resolved/total/pct/cost/median, the control verdict, active filters."""
+    problems = control_problems(ctx)
+    return {
+        "run_ids": ctx["run_ids"],
+        "agents": {
+            r.agent: {"resolved": r.resolved, "total": r.total, "pct": r.pct,
+                      "cost_usd": r.cost_usd, "cost_known": r.cost_known, "median_s": r.median_s}
+            for r in ctx["scoreboard"]
+        },
+        "controls_ok": not problems,
+        "control_problems": problems,
+        "tasks": len(ctx["tasks"]),
+        "filters": ctx["filters"],
+    }
+
+
 # ---------------------------------------------------------------- entry point
 
 
-def write_report(out_dir: Path | None = None, after_cutoff: bool = False, config: Config | None = None,
-                 drop_weak: bool = False, weak_below: float = DEFAULT_WEAK_BELOW) -> list[Path]:
-    """config: agent cutoffs come from here; default: ./hindfix.toml."""
+def generate(out_dir: Path | None = None, after_cutoff: bool = False, config: Config | None = None,
+             drop_weak: bool = False, weak_below: float = DEFAULT_WEAK_BELOW) -> tuple[list[Path], dict]:
+    """Write report.md and report.html; return their paths and the context they were rendered from.
+    config: agent cutoffs come from here; default: ./hindfix.toml."""
     out_dir = Path(out_dir) if out_dir is not None else state_dir()
     config = config or load_config()
     cutoffs = {name: a.cutoff for name, a in config.agents.items() if a.cutoff}
@@ -827,4 +866,16 @@ def write_report(out_dir: Path | None = None, after_cutoff: bool = False, config
     html = out_dir / "report.html"
     md.write_text(render_markdown(ctx))
     html.write_text(render_html(ctx))
-    return [md, html]
+    return [md, html], ctx
+
+
+def write_report(out_dir: Path | None = None, after_cutoff: bool = False, config: Config | None = None,
+                 drop_weak: bool = False, weak_below: float = DEFAULT_WEAK_BELOW) -> list[Path]:
+    return generate(out_dir, after_cutoff, config, drop_weak, weak_below)[0]
+
+
+def write_summary(path: Path, ctx: dict) -> Path:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(summary_dict(ctx), indent=2) + "\n")
+    return path

@@ -43,7 +43,7 @@ mine  →  validate  →  run  →  report
 | **run** | Gives each agent a fresh copy of the code before the fix, with no history to look up the answer, then scores its changes in a clean copy with the real fix's tests. |
 | **report** | Writes `report.md` and a self-contained `report.html`. |
 
-Each stage reads and writes JSON under `./.hindfix/`, so any stage can be rerun
+Each stage reads and writes JSON under `./.hindfix/` (or `$HINDFIX_STATE_DIR`), so any stage can be rerun
 on its own. A task counts as resolved when every test the fix made pass now
 passes and no test that passed before breaks.
 
@@ -66,8 +66,8 @@ hindfix validate [--limit N] [--sandbox docker]      # stops once N tasks are va
 hindfix describe [--limit N] [--task ID ...] [--no-issues] [--no-rewrite] [--force]
 hindfix strength [--limit N] [--task ID ...] [--max-variants 10] [--sandbox docker]   # optional
 hindfix run --agent NAME [--agent NAME ...] [--limit 10] [--task ID ...] [--hints] [--sandbox docker]
-hindfix report [--after-cutoff] [--weak-below 0.8] [--drop-weak]
-hindfix all <repo-path-or-url> --agent NAME [--limit 10] [--sandbox docker] [--describe]
+hindfix report [--after-cutoff] [--weak-below 0.8] [--drop-weak] [--json PATH] [--no-fail-on-controls]
+hindfix all <repo-path-or-url> --agent NAME [--limit 10] [--sandbox docker] [--describe] [--json PATH] [--no-fail-on-controls]
 ```
 
 | Option | Use it to |
@@ -163,6 +163,23 @@ an equivalent mutant, a change that leaves the behaviour the same, which no
 test could reject. Strength is also measured only on the variants generated
 (at most `--max-variants`, picked from a fixed set of edits), so it is
 evidence about those wrong fixes, not about every wrong fix.
+
+## CI / automation
+
+For unattended runs (see [#13](https://github.com/dotcomaki/hindfix/issues/13), a GitHub Action runner):
+
+- **State directory.** `HINDFIX_STATE_DIR` replaces `./.hindfix` for every stage: tasks, runs, `meta.json`, validation logs, `repo` clone and the report files. A relative value is relative to the current directory. Point it at a checked-out state branch or a cache path.
+- **JSON summary.** `hindfix report --json summary.json` (also on `hindfix all`) writes the report's numbers, with any `--after-cutoff` / `--drop-weak` filter applied and recorded under `filters`:
+
+  ```json
+  {"run_ids": ["20260102T000000Z"],
+   "agents": {"claude": {"resolved": 7, "total": 10, "pct": 70.0, "cost_usd": 4.2, "cost_known": 10, "median_s": 95.3}},
+   "controls_ok": true, "control_problems": [], "tasks": 10,
+   "filters": {"after_cutoff": false, "drop_weak": false, "weak_below": 0.8, "cutoff_threshold": null}}
+  ```
+
+  `cost_usd` sums the costs that are known (`cost_known` results) and is `null` when none is; `median_s` is `null` for an agent with no results.
+- **Exit codes** of `report` and `all`: `0` success; `2` bad usage or config (unknown option, malformed `hindfix.toml`); `3` a control check failed: oracle resolved fewer than all its tasks, or noop resolved any. Controls that were not run are not a failure. Each problem is printed on stderr as `control check failed: ...`, and the report and JSON are still written. `--no-fail-on-controls` keeps exit `0`.
 
 ## Configuration
 
