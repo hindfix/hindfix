@@ -52,11 +52,9 @@ README). A new agent example should:
 
 ## Licence of contributions
 
-hindfix is source-available under the
-[Functional Source License 1.1, ALv2 Future License](LICENSE.md). By opening a
-pull request you agree that your contribution is licensed under the same terms
-as the project, including its conversion to Apache 2.0 two years after each
-release.
+hindfix is licensed under the [Apache License 2.0](LICENSE). As section 5 of
+the licence says, anything you submit in a pull request is licensed under the
+same terms, with no separate agreement to sign.
 
 ## Code of conduct
 

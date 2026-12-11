@@ -13,7 +13,7 @@
   <img alt="status: alpha" src="https://img.shields.io/badge/status-alpha-D7FF3A?labelColor=111111">
   <img alt="python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-111111">
   <img alt="Python and JavaScript repos" src="https://img.shields.io/badge/repos-Python%20%7C%20JavaScript-111111">
-  <img alt="license FSL-1.1-ALv2" src="https://img.shields.io/badge/license-FSL--1.1--ALv2-111111">
+  <img alt="license Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-111111">
 </p>
 
 <p align="center">
@@ -535,21 +535,9 @@ adding an agent, and the licence of contributions.
 
 ## License
 
-hindfix is **source-available** under the [Functional Source License, Version
-1.1, ALv2 Future License](LICENSE.md) (FSL-1.1-ALv2). It is not "open source"
-in the OSI sense, but each release becomes Apache 2.0 two years after it is
-published.
+hindfix is free and open source under the [Apache License 2.0](LICENSE). Use it,
+change it and ship it, commercially or not, on your own code or a client's. The
+CLI, the GitHub Action and the self-hosted dashboard are and will stay free.
 
-In plain words (the license text is what counts):
-
-- You can use, copy, modify and redistribute hindfix for any purpose other than
-  a competing commercial product or service: running it on your own code, in
-  your own CI, inside your company, for research or teaching, or as a
-  consultant for a client.
-- You can't offer hindfix, or something substantially similar built from it, as
-  a commercial product or service, e.g. a hosted benchmarking service.
-- Two years after each release, that release is also available under Apache 2.0
-  with no such limit.
-
-Contributions need agreement that they can be relicensed; details will come
-with a CONTRIBUTING file before the repository is public.
+A hosted team dashboard (history across repos, alerts on new model releases) is
+coming soon. For an enterprise setup now, email mail@dotcomaki.com.
