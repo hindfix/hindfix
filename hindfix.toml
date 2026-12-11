@@ -88,8 +88,10 @@ timeout_s = 180
 # cutoff = "2026-03-01"
 
 # Claude Code, headless. Docker backend: the login can't be reached in the
-# container; run `claude setup-token` once and export CLAUDE_CODE_OAUTH_TOKEN
-# (passed through below). Local backend (only with allow_unsafe_local /
+# container, so export a key and it is passed through (below): ANTHROPIC_API_KEY
+# (billed to that API account), or CLAUDE_CODE_OAUTH_TOKEN from
+# `claude setup-token` for your own subscription on your own machine or CI.
+# Set only one; if both are set, Claude Code uses the API key. Local backend (only with allow_unsafe_local /
 # --unsafe-local): uses the subscription login on this machine (home = "host"). The CLI comes from Anthropic's signed apt repo.
 # Flags checked against claude 2.1.341 --help and code.claude.com docs:
 #   --safe-mode                 no CLAUDE.md, skills, plugins, hooks, MCP; auth still works
@@ -114,6 +116,7 @@ cmd = '''claude -p "$(cat "$HINDFIX_PROMPT_FILE")" \
   --permission-mode acceptEdits --permission-prompts none \
   --no-session-persistence --output-format json --max-budget-usd 1 < /dev/null'''
 env = [
+  "ANTHROPIC_API_KEY",
   "CLAUDE_CODE_OAUTH_TOKEN",
   "DISABLE_AUTOUPDATER=1",
   "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",

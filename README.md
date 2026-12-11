@@ -45,14 +45,27 @@ Needs Python 3.11+, git, and Docker (on a Mac without Docker Desktop:
 git clone https://github.com/dotcomaki/hindfix.git && cd hindfix
 python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
 source .venv/bin/activate
+HINDFIX_DIR=$PWD
 
-# in the repo you want to benchmark (or pass a URL)
+# the agent runs in Docker, so it needs a key: an Anthropic API key, or a
+# token for your own Claude subscription from `claude setup-token`
+export ANTHROPIC_API_KEY=...        # or: export CLAUDE_CODE_OAUTH_TOKEN=...
+
+# in the repo you want to benchmark: copy the example config, which defines
+# the `claude` agent and the Docker sandbox, then run everything
+cd path/to/your/repo
+cp "$HINDFIX_DIR/hindfix.toml" .
 hindfix all . --agent claude --agent oracle --agent noop
 open .hindfix/report.html
 ```
 
 `oracle` and `noop` are built-in controls: they must score 100% and 0%, or the
-run is flagged as untrustworthy.
+run is flagged as untrustworthy. They need no key, so
+`hindfix all . --agent oracle --agent noop` is a free first check that the
+repo's tests work with hindfix.
+
+hindfix never stores, uploads or proxies your key. A subscription token is for
+your own runs on your own machine or CI; don't put it in a shared service.
 
 ## Results
 
