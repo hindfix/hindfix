@@ -147,6 +147,13 @@ def run_agent_phase(
         write_fresh(ws.prompt_file, prompt.encode())
         outcome = agent.act(sb, ws, task)
         reaped = sb.reap(ws)  # nothing may keep running past the agent phase
+        hit = next((s.limit for s in outcome.steps if s.limit), None)
+        if hit:
+            # a full workspace is not captured: `git add` would copy what filled it
+            msg = f"{hit}: the agent's workspace reached the sandbox disk limit; patch not captured"
+            outcome.error = msg
+            log.note(msg)
+            return outcome, Captured(error=msg)
         cap = capture_patch(ws, base_sha, cfg.profile, task.test_files)
         if reaped:
             cap.flags.append(f"reaped:{len(reaped)}")
