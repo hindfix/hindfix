@@ -8,6 +8,7 @@ from __future__ import annotations
 import datetime
 import fnmatch
 import json
+import os
 import re
 import subprocess
 import tomllib
@@ -17,28 +18,32 @@ from typing import Any
 
 # ---------------------------------------------------------------- state paths
 
-STATE_DIR = Path(".hindfix")
+STATE_DIR = Path(".hindfix")  # default; HINDFIX_STATE_DIR overrides it
+STATE_DIR_ENV = "HINDFIX_STATE_DIR"
 
 
 def state_dir() -> Path:
-    return STATE_DIR
+    """Where all state lives. Read at call time so the env var can change between calls;
+    a relative value is relative to the current directory."""
+    value = os.environ.get(STATE_DIR_ENV)
+    return Path(value) if value else STATE_DIR
 
 
 def tasks_dir() -> Path:
-    return STATE_DIR / "tasks"
+    return state_dir() / "tasks"
 
 
 def runs_dir() -> Path:
-    return STATE_DIR / "runs"
+    return state_dir() / "runs"
 
 
 def meta_path() -> Path:
     """Repo-level metadata written by `mine`: see RepoMeta."""
-    return STATE_DIR / "meta.json"
+    return state_dir() / "meta.json"
 
 
 def validation_logs_dir() -> Path:
-    return STATE_DIR / "validation"
+    return state_dir() / "validation"
 
 
 from .netproxy import DEFAULT_ALLOW_HOSTS  # noqa: E402 - shared with the sandbox

@@ -1,6 +1,7 @@
 """hindfix command line: mine -> validate -> run -> report."""
 from __future__ import annotations
 
+from pathlib import Path
 from typing import List, Optional
 
 import typer
@@ -8,6 +9,7 @@ import typer
 app = typer.Typer(add_completion=False, no_args_is_help=True, help=__doc__)
 
 SANDBOX_HELP = "Override [sandbox] backend: local or docker."
+EXIT_CONTROLS = 3  # report/all: a control check failed (oracle below 100%, noop above 0%)
 
 
 def _load_config():
@@ -38,9 +40,10 @@ def mine(
 ) -> None:
     """Find past bug-fix commits and write candidate tasks."""
     from . import mine as mine_mod
+    from . import models
 
     tasks = mine_mod.mine_repo(repo, max_commits=max_commits, since=since, keyword_filter=keyword_filter)
-    typer.echo(f"{len(tasks)} candidate tasks written to .hindfix/tasks/")
+    typer.echo(f"{len(tasks)} candidate tasks written to {models.tasks_dir()}/")
 
 
 @app.command()
@@ -103,18 +106,30 @@ def report(
         help="Tests that reject a smaller fraction (0 to 1) of the broken fix variants are weak."),
     drop_weak: bool = typer.Option(
         False, "--drop-weak", help="Score only tasks with strong or unmeasured tests (see `hindfix strength`)."),
+    json_path: Optional[Path] = typer.Option(
+        None, "--json", help="Also write a machine-readable summary (same numbers, same filters) to this file."),
+    fail_on_controls: bool = typer.Option(
+        True, "--fail-on-controls/--no-fail-on-controls",
+        help="Exit 3 when oracle resolves fewer than all tasks or noop resolves any (default on)."),
 ) -> None:
-    """Write report.md and report.html."""
+    """Write report.md and report.html. Exit 3 if a control check fails."""
     from . import report as report_mod
 
     try:
         report_mod.check_weak_below(weak_below)
     except ValueError as e:
         raise typer.BadParameter(str(e), param_hint="--weak-below") from None
-    paths = report_mod.write_report(after_cutoff=after_cutoff, config=_load_config(),
-                                    drop_weak=drop_weak, weak_below=weak_below)
+    paths, ctx = report_mod.generate(after_cutoff=after_cutoff, config=_load_config(),
+                                     drop_weak=drop_weak, weak_below=weak_below)
+    if json_path is not None:
+        paths.append(report_mod.write_summary(json_path, ctx))
     for p in paths:
         typer.echo(f"wrote {p}")
+    problems = report_mod.control_problems(ctx)
+    for line in problems:
+        typer.echo(f"control check failed: {line}", err=True)
+    if problems and fail_on_controls:
+        raise typer.Exit(EXIT_CONTROLS)
 
 
 @app.command(name="all")
@@ -126,12 +141,16 @@ def all_(
     since: Optional[str] = typer.Option(None),
     keyword_filter: bool = typer.Option(True, "--keyword-filter/--no-keyword-filter"),
     sandbox: Optional[str] = typer.Option(None, "--sandbox", help=SANDBOX_HELP),
+    json_path: Optional[Path] = typer.Option(None, "--json", help="Also write the report's JSON summary here."),
+    fail_on_controls: bool = typer.Option(
+        True, "--fail-on-controls/--no-fail-on-controls", help="Exit 3 when a control check fails (default on)."),
 ) -> None:
-    """mine, validate, run and report in order."""
+    """mine, validate, run and report in order. Exit 3 if a control check fails."""
     mine(repo, max_commits=max_commits, since=since, keyword_filter=keyword_filter)
     validate(limit=limit, sandbox=sandbox)
     run(agent=agent, limit=limit, task=None, hints=False, sandbox=sandbox)
-    report(after_cutoff=False, weak_below=0.8, drop_weak=False)
+    report(after_cutoff=False, weak_below=0.8, drop_weak=False, json_path=json_path,
+           fail_on_controls=fail_on_controls)
 
 
 if __name__ == "__main__":
