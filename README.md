@@ -266,12 +266,15 @@ For unattended runs (see [#13](https://github.com/hindfix/hindfix/issues/13), a 
 
   ```json
   {"run_ids": ["20260102T000000Z"],
-   "agents": {"claude": {"resolved": 7, "total": 10, "pct": 70.0, "cost_usd": 4.2, "cost_known": 10, "median_s": 95.3}},
+   "agents": {"claude": {"resolved": 7, "total": 10, "pct": 70.0, "cost_usd": 4.2, "cost_known": 10,
+                         "cost_estimated": false, "cost_estimated_count": 0, "cost_estimated_usd": null,
+                         "tokens": 812000, "tokens_in": 790000, "tokens_cached": 650000, "tokens_out": 22000,
+                         "median_s": 95.3}},
    "controls_ok": true, "control_problems": [], "tasks": 10,
    "filters": {"after_cutoff": false, "drop_weak": false, "weak_below": 0.8, "cutoff_threshold": null}}
   ```
 
-  `cost_usd` sums the costs that are known (`cost_known` results) and is `null` when none is; `median_s` is `null` for an agent with no results.
+  `cost_usd` sums the costs that are known (`cost_known` results), reported or [estimated](#agents) from tokens at the agent's `price` (`cost_estimated` is true when any part is, `cost_estimated_usd` is that part), and is `null` when none is; token totals are `null` when no result has them; `median_s` is `null` for an agent with no results.
 - **Exit codes** of `report` and `all`: `0` success; `2` bad usage or config (unknown option, malformed `hindfix.toml`); `3` a control check failed: oracle resolved fewer than all its tasks, or noop resolved any. Controls that were not run are not a failure. Each problem is printed on stderr as `control check failed: ...`, and the report and JSON are still written. `--no-fail-on-controls` keeps exit `0`.
 
 ## Configuration
@@ -336,12 +339,31 @@ timeout_s = 900
 # inject = ["MY_AGENT_API_KEY"]       # docker: the proxy holds these, the agent gets placeholders
 # inject_hosts = ["api.example.com"]  #   where the proxy swaps them in (default: api.anthropic.com)
 # inject_endpoints = ["POST /v1/chat/completions"]   # and for which requests only
+# home_files = { ".my-agent/login.json" = "~/.config/hindfix/my-agent/login.json" }   # see Subscription logins
+# price = { input = 1.00, cached_input = 0.05, output = 5.00 }   # USD per 1M tokens, for estimated costs
 ```
 
 The agent runs in the workspace and must edit files and exit. It sees only the
 variables named in `env`, plus `HINDFIX_WORKSPACE` and `HINDFIX_PROMPT_FILE`. If
 it prints JSON with `total_cost_usd`, `num_turns` and `usage`, hindfix records
 cost, turns and tokens.
+
+**Estimated costs.** Some agents report tokens but no cost (Codex CLI, Gemini
+CLI). hindfix records the breakdown where the agent gives one: all input
+(cached reads included), the cached part of it, and all output (reasoning
+included). Give the agent a `price` in USD per million tokens (`cached_input`
+defaults to `input`) and the report estimates its cost as uncached input ×
+`input` + cached input × `cached_input` + output × `output`, shown as
+`~$0.31 est.` with a footnote. It is computed when the report is written, so
+adding or changing a `price` re-prices earlier runs; results recorded before
+hindfix kept the breakdown get it back from the agent's output in the run log
+(when it adds up to the recorded token total). An agent's own reported cost
+(Claude Code) always wins; when an agent has both, the total adds them and the
+footnote says so. The JSON summary carries `cost_usd` (reported plus
+estimated), `cost_estimated` (true when any of it is estimated),
+`cost_estimated_usd` and the token totals `tokens`, `tokens_in`,
+`tokens_cached`, `tokens_out`. Estimates use list prices; under a subscription
+they are notional.
 
 With a `cutoff`, the report scores the agent separately on fixes dated on or
 before it (the model may have memorised them) and after it, and warns when most
@@ -361,23 +383,65 @@ opt-in (see [Isolation](#isolation)).
 
 `hindfix.toml` ships commented-out `[agents.codex]` and `[agents.gemini]`
 examples (Docker backend; each installs its CLI from npm into the agent image
-and may reach only its own API host). Uncomment one and export its key:
+and may reach only its own hosts). Uncomment one:
 
-| Agent | Key (exported in your shell) | Host allowed |
+| Agent | Login | Hosts allowed |
 |---|---|---|
-| `codex` (`@openai/codex`, `codex exec`) | `OPENAI_API_KEY` | `api.openai.com` |
+| `codex` (`@openai/codex@0.177.1`, `codex exec`) | ChatGPT subscription, through `home_files` (below); or `OPENAI_API_KEY` | `chatgpt.com`, `ab.chatgpt.com`, `auth.openai.com` (API key: `api.openai.com`) |
 | `gemini` (`@google/gemini-cli`, `gemini -p`) | `GEMINI_API_KEY` | `generativelanguage.googleapis.com` |
 
-```
-export OPENAI_API_KEY=...        # or GEMINI_API_KEY
-hindfix run --agent codex
+hindfix does not cap their spend (claude's `--max-budget-usd` has no
+equivalent here), so start with a few tasks. Codex reports tokens and turns
+and Gemini tokens only, no cost: the codex example sets a `price`, so the
+report shows an estimate. Gemini CLI needs an API key (billed to it): Google
+ended consumer-subscription access in Gemini CLI on 2026-06-18. The codex
+example has been run end to end with a ChatGPT login; the gemini one was
+written from the CLI's docs and has not. Check the flags against your
+installed version.
+
+### Subscription logins
+
+Some agent CLIs log in with a subscription and keep the login in a file under
+HOME (Codex CLI's "Sign in with ChatGPT" writes `~/.codex/auth.json`). The
+agent's HOME is a throwaway folder, so hand it the file with `home_files`: a
+table from a path under the agent's HOME to a file on this machine.
+
+```toml
+home_files = { ".codex/auth.json" = "~/.config/hindfix/codex/auth.json", ".codex/config.toml" = "~/.config/hindfix/codex/config.toml" }
 ```
 
-These runs use your own API key and are billed to it; hindfix does not cap
-their spend (claude's `--max-budget-usd` has no equivalent here), so start with
-a few tasks. Codex reports tokens and turns (no cost) and Gemini tokens only
-(no cost or turns). The examples were written from the CLIs' official docs and
-have not been run end to end; check the flags against your installed version.
+At the start of each task, after the install step and before the agent's
+command, hindfix copies each file's bytes into that task's temp HOME (folders
+0700, files 0600, owned by the uid the agent runs as), on both backends. They
+are never baked into the agent image (`setup` and `docker_setup` are, so never
+put secrets there), never written into the workspace (so they can't end up in
+the patch), never logged, and deleted with the HOME: nothing is written back,
+so a token refresh inside a container can't change your copy. A missing or
+unreadable file (or one over 1 MiB) stops `run` before it starts. Paths must
+stay inside HOME, and `home_files` needs `home = "temp"`.
+
+The trade-off: unlike an [injected](#credential-injection) API key, the agent
+can read its login file inside its container. The network allowlist limits
+where it could send it (only the agent's `allow_hosts`), but use a separate
+login for hindfix, not your everyday one. For Codex:
+
+```sh
+mkdir -p ~/.config/hindfix/codex
+cat > ~/.config/hindfix/codex/config.toml <<'TOML'
+cli_auth_credentials_store = "file"
+forced_login_method = "chatgpt"
+check_for_update_on_startup = false
+[analytics]
+enabled = false
+TOML
+CODEX_HOME=~/.config/hindfix/codex npx -y @openai/codex@0.177.1 login --device-auth
+```
+
+then uncomment `[agents.codex]` in `hindfix.toml` (it sets the `home_files`
+above, `inject = []` and the ChatGPT hosts) and run `hindfix run --agent codex`.
+With an API key instead: `env = ["OPENAI_API_KEY"]`, prefix `cmd` with
+`CODEX_API_KEY="$OPENAI_API_KEY"`, drop `home_files` and allow
+`api.openai.com`.
 
 ## Isolation
 

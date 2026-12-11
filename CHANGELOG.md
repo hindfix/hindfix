@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.1.1 (unreleased)
+
+### Added
+
+- Estimated costs: agents that report tokens but no cost (Codex CLI, Gemini
+  CLI) get a cost estimated from a new optional agent `price` (USD per million
+  tokens: `input`, `cached_input`, `output`), shown as "~$0.31 est." with a
+  footnote in report.md and report.html, and flagged with `cost_estimated` in
+  the `--json` summary. Results now record a token breakdown (`tokens_in`,
+  `tokens_cached`, `tokens_out`); older results get it back from the agent's
+  output in the run log. Prices apply at report time, so adding one re-prices
+  earlier runs. Costs an agent reports itself (Claude Code) are unchanged.
+- Subscription logins: a new optional agent `home_files` copies files from this
+  machine into the agent's temp HOME at the start of each task (docker and
+  local), e.g. a Codex CLI ChatGPT login. Never baked into an image, written
+  into the workspace or logged; discarded with the HOME. A missing file stops
+  the run before it starts.
+- The commented `[agents.codex]` example now logs in with ChatGPT through
+  `home_files`, pins `@openai/codex@0.177.1` and sets a `price`; the Gemini
+  example says that Gemini CLI needs an API key.
+
 ## 0.1.0 (2026-12-11)
 
 The first release. hindfix turns a repository's own bug-fix history into a

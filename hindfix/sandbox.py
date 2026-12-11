@@ -440,6 +440,47 @@ def write_fresh(path: Path, data: bytes) -> None:
         f.write(data)
 
 
+def write_home_files(home: Path, files: dict[str, bytes]) -> None:
+    """Write `files` ({path relative to home: bytes}, paths checked by
+    models.parse_home_files) under `home`: directories 0700, files 0600, owned
+    by us (the uid every sandboxed command runs as). Code ran in the workspace
+    before (install), so nothing found under `home` is trusted: every step is
+    relative to a directory fd and never follows a symlink; a symlink or file
+    where a directory belongs is replaced, and so is whatever is at the file's
+    own path. Raises OSError (e.g. a directory where the file belongs)."""
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    top = os.open(home, flags)
+    try:
+        for rel, data in files.items():
+            *dirs, name = rel.split("/")
+            fd = os.dup(top)
+            try:
+                for part in dirs:
+                    try:
+                        nfd = os.open(part, flags, dir_fd=fd)
+                    except FileNotFoundError:
+                        os.mkdir(part, 0o700, dir_fd=fd)
+                        nfd = os.open(part, flags, dir_fd=fd)
+                    except OSError:  # a symlink or a file: not ours to follow
+                        os.unlink(part, dir_fd=fd)
+                        os.mkdir(part, 0o700, dir_fd=fd)
+                        nfd = os.open(part, flags, dir_fd=fd)
+                    os.close(fd)
+                    fd = nfd
+                    os.fchmod(fd, 0o700)
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(name, dir_fd=fd)
+                out = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+                              0o600, dir_fd=fd)
+                with os.fdopen(out, "wb") as f:
+                    os.fchmod(f.fileno(), 0o600)
+                    f.write(data)
+            finally:
+                os.close(fd)
+    finally:
+        os.close(top)
+
+
 def read_untrusted(path: Path, max_bytes: int = 64 * 1024 * 1024) -> bytes | None:
     """Read a file that code inside a workspace may have written. Only a
     regular file of at most max_bytes is read; a symlink, device, directory,

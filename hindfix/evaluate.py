@@ -32,6 +32,7 @@ from .sandbox import (
     host_dir,
     reap_workspace,
     write_fresh,
+    write_home_files,
 )
 from .validate import PASSED, SideFailed, _exists_at, install, run_tests
 
@@ -152,6 +153,14 @@ def run_agent_phase(
         # docker allowlist: the agent's own API host(s), registries only if it opted in
         sb.set_phase(ws, "agent", hosts=agent.allow_hosts, registries=agent.registries,
                      **({"inject": inject} if inject else {}))
+        # home_files (e.g. a subscription login): read from the host now, written
+        # into this workspace's temp HOME only, after install, before the agent.
+        # Never into the image or the workspace tree; gone with the HOME.
+        files = agent.home_files()
+        if files:
+            sb.reap(ws)  # nothing left over from install may be around to read them
+            write_home_files(ws.home, files)
+            log.note(f"home_files: {', '.join(files)} copied into HOME")  # names only, never content
         outcome = agent.act(sb, ws, task)
         reaped = sb.reap(ws)  # nothing may keep running past the agent phase
         hit = next((s.limit for s in outcome.steps if s.limit), None)
@@ -225,6 +234,8 @@ def run_one(
         result.timed_out = outcome.timed_out
         result.exit_code = outcome.exit_code
         result.cost_usd, result.tokens, result.turns = outcome.cost_usd, outcome.tokens, outcome.turns
+        result.tokens_in, result.tokens_cached, result.tokens_out = (outcome.tokens_in, outcome.tokens_cached,
+                                                                     outcome.tokens_out)
         result.error = outcome.error or cap.error
         if cap.error is None:
             score(result, task, evaluate_patch(sb, repo, task, patch, cfg, eval_log))
@@ -289,6 +300,8 @@ def run_agents(
     [sandbox] allow_unsafe_local (see check_local_agents)."""
     config = config or models.load_config()
     agents = [get_agent(n, config) for n in agent_names]  # fail fast on unknown names
+    for a in agents:
+        a.home_files()  # fail fast on a missing or unreadable home_files entry (raises ValueError)
     if hints and config.repo.profile.name != "python":
         # hints read Python source (ast) and pytest test ids; elsewhere they would be empty or wrong
         raise ValueError(f"--hints supports Python repos only, not {config.repo.profile.name}")

@@ -90,6 +90,14 @@ timeout_s = 180
 #              Claude Code uses, POST /v1/messages, POST /v1/messages/count_tokens,
 #              GET /api/claude_code/policy_limits, GET /api/claude_code/settings;
 #              required for other hosts.
+#   home_files files copied into the agent's temp HOME at the start of each
+#              task, { "<path under HOME>" = "<file on this machine>" }, e.g. a
+#              subscription login (see the codex example below). Never baked into
+#              the image, never in the workspace, discarded with the HOME.
+#   price      USD per million tokens, { input = ..., cached_input = ..., output = ... }
+#              (cached_input defaults to input). For agents that report tokens
+#              but no cost: the report shows a cost estimated from the tokens,
+#              marked "est.", priced at report time.
 #   Unknown keys in an [agents.<name>] table are an error.
 # If the agent prints JSON with total_cost_usd / num_turns / usage, hindfix records them.
 #
@@ -146,42 +154,60 @@ home = "host"
 timeout_s = 900
 
 # ---------------------------------------------------------------------------
-# Other agents. Uncomment to compare them next to claude. Each run is billed to
-# YOUR API key (OPENAI_API_KEY / GEMINI_API_KEY below); costs are not capped by
-# hindfix, so try `--limit` / a few tasks first. Flags checked against the
-# official docs and source in December 2026 but NOT run end to end: check with
+# Other agents. Uncomment to compare them next to claude. Costs are not capped
+# by hindfix, so try `--limit` / a few tasks first. Check flags with
 # `codex exec --help` / `gemini --help` for your installed version.
 #
-# OpenAI Codex CLI (npm i -g @openai/codex). `codex exec` is the headless mode.
+# OpenAI Codex CLI, logged in with a ChatGPT subscription ("Sign in with
+# ChatGPT"). Run end to end with @openai/codex 0.177.1 in December 2026.
 #   --dangerously-bypass-approvals-and-sandbox  no prompts, no Codex sandbox: the
 #                               hindfix container is the sandbox (alias --yolo)
-#   --ignore-user-config        skip $CODEX_HOME/config.toml
 #   --ephemeral                 don't write session files
 #   --skip-git-repo-check       workspace is a git repo, but don't depend on it
 #   --json                      JSONL events; hindfix sums turn.completed usage
-#   -c analytics.enabled=false -c check_for_update_on_startup=false
-# CODEX_API_KEY is what `codex exec` reads for API-key auth; we set it from
-# your OPENAI_API_KEY. Pick the model with -m (use one your key can access).
+# Log in once, into a login of hindfix's own (so a token refresh inside a
+# container can never log out your own Codex):
+#   mkdir -p ~/.config/hindfix/codex && cat > ~/.config/hindfix/codex/config.toml <<'TOML'
+#   cli_auth_credentials_store = "file"
+#   forced_login_method = "chatgpt"
+#   check_for_update_on_startup = false
+#   [analytics]
+#   enabled = false
+#   TOML
+#   CODEX_HOME=~/.config/hindfix/codex npx -y @openai/codex@0.177.1 login --device-auth
+# home_files copies both files into the agent's throwaway HOME at the start of
+# each task (never into the image or the workspace; nothing is written back).
+# The agent can read its login file; allow_hosts limits where it could send it.
+# inject = [] because no env credential is involved.
+# price: USD per million tokens (gpt-6.1-terra, OpenAI API pricing page, fetched
+# 2026-12-11). Codex reports tokens but no cost, so the report shows a cost
+# estimated from them ("~$0.31 est."); notional under a subscription.
+# API-key variant instead of home_files: env = ["OPENAI_API_KEY"], prefix cmd
+# with CODEX_API_KEY="$OPENAI_API_KEY" (what `codex exec` reads), and
+# allow_hosts = ["api.openai.com"].
 # [agents.codex]
 # docker_setup = [
 #   "apt-get update && apt-get install -y --no-install-recommends nodejs npm && rm -rf /var/lib/apt/lists/*",
-#   "npm install -g @openai/codex",
+#   "npm install -g @openai/codex@0.177.1 && npm cache clean --force",
 #   "codex --version",
 # ]
-# cmd = '''CODEX_API_KEY="$OPENAI_API_KEY" codex exec --json --ephemeral \
-#   --ignore-user-config --skip-git-repo-check \
-#   -c analytics.enabled=false -c check_for_update_on_startup=false \
-#   -m gpt-5.5 --dangerously-bypass-approvals-and-sandbox \
+# cmd = '''codex exec --json --ephemeral --skip-git-repo-check \
+#   --dangerously-bypass-approvals-and-sandbox -m gpt-6.1-terra \
 #   "$(cat "$HINDFIX_PROMPT_FILE")" < /dev/null'''
-# env = ["OPENAI_API_KEY"]
-# allow_hosts = ["api.openai.com"]
+# home_files = { ".codex/auth.json" = "~/.config/hindfix/codex/auth.json", ".codex/config.toml" = "~/.config/hindfix/codex/config.toml" }
+# allow_hosts = ["chatgpt.com", "ab.chatgpt.com", "auth.openai.com"]
+# inject = []
+# price = { input = 1.00, cached_input = 0.05, output = 5.00 }
 # timeout_s = 900
 
-# Google Gemini CLI (npm i -g @google/gemini-cli). -p is headless mode.
+# Google Gemini CLI (npm i -g @google/gemini-cli). -p is headless mode. Needs
+# GEMINI_API_KEY (billed to that key): Google ended consumer-subscription access
+# in Gemini CLI on 2026-06-18 (API key or enterprise licence only). Written from
+# the official docs, NOT run end to end.
 #   --approval-mode yolo        auto-approve all tools (container is the sandbox)
 #   -m                          model (or alias auto/pro/flash/flash-lite)
-#   --output-format stream-json JSONL; the final "result" event has stats.total_tokens
-#                               (no dollar cost is reported)
+#   --output-format stream-json JSONL; the final "result" event has stats (tokens,
+#                               no dollar cost: add a price to get an estimate)
 # Telemetry and auto-update are switched off in the system settings file
 # (/etc/gemini-cli/settings.json is the Linux default), written at image build.
 # [agents.gemini]

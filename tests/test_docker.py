@@ -538,3 +538,48 @@ def test_proxy_injects_the_credential(sb, monkeypatch):
     assert "api.anthropic.com GET /v1/models (endpoint not allowed)" in denied
     assert any(d.startswith("api.anthropic.com POST /v1/messages (x-api-key is not the key") for d in denied)
     assert not any(fake in d for d in denied)
+
+
+def test_home_files_reach_home_only(validated_docker, tmp_path):
+    """home_files land in the container's HOME (0600, readable by the agent's
+    uid) before cmd runs, and nowhere else: not in the image, the workspace,
+    the patch, the logs or results.jsonl."""
+    import hashlib
+    import subprocess
+    from hindfix.evaluate import run_agents
+    from hindfix.images import agent_image
+
+    marker = "hindfix-fake-docker-credential-" + os.urandom(6).hex()
+    src = tmp_path / "creds" / "auth.json"
+    src.parent.mkdir()
+    src.write_text('{"token": "%s"}\n' % marker)
+    sha = hashlib.sha256(src.read_bytes()).hexdigest()
+    check = f"""python - <<'PY'
+import hashlib, os, pathlib, stat
+home = pathlib.Path(os.environ["HOME"])
+f = home / ".codex/auth.json"
+assert str(home) == "/home/hindfix", home
+assert f.is_file() and stat.S_IMODE(f.stat().st_mode) == 0o600, oct(f.stat().st_mode)
+assert hashlib.sha256(f.read_bytes()).hexdigest() == "{sha}", "sha"
+assert not any(f.read_bytes() in p.read_bytes() for p in pathlib.Path("/workspace").rglob("*")
+               if p.is_file() and ".git" not in p.parts), "in workspace"
+print("ok")
+PY"""
+    agent = AgentConfig(name="login", cmd=check, timeout_s=120, docker_setup=["true"],
+                        home_files={".codex/auth.json": str(src)})
+    run_dir = run_agents(["login"], config=_docker_config(login=agent))
+    (r,) = models.load_results(run_dir)
+    log = (run_dir / r.log_path).read_text()
+    assert r.exit_code == 0 and r.error is None, log[-3000:]
+    assert "\nok\n" in log
+    for p in run_dir.rglob("*"):
+        if p.is_file():
+            assert marker not in p.read_text(errors="replace"), p
+    # the agent's image holds no trace of it (it is built from docker_setup only)
+    image = agent_image("3.12", ["true"])
+    out = subprocess.run(["docker", "run", "--rm", "--entrypoint", "sh", image, "-c",
+                          f"grep -rls {marker} /home /root /etc /opt /tmp /var /usr/local 2>/dev/null; "
+                          "ls -A /home/hindfix 2>/dev/null; echo done"],
+                         capture_output=True, text=True, timeout=300)
+    assert out.stdout.strip().splitlines()[-1] == "done" and marker not in out.stdout, out.stdout
+    assert ".codex" not in out.stdout
