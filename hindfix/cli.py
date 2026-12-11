@@ -57,6 +57,31 @@ def validate(
 
 
 @app.command()
+def describe(
+    limit: Optional[int] = typer.Option(None, help="Only the first N valid tasks (newest first, as `run` picks them)."),
+    task: Optional[List[str]] = typer.Option(None, "--task", help="Only these task ids (repeatable); overrides --limit."),
+    no_issues: bool = typer.Option(False, "--no-issues", help="Don't look up linked GitHub issues."),
+    no_rewrite: bool = typer.Option(False, "--no-rewrite", help="Don't run the AI rewrite (the describe cmd in hindfix.toml)."),
+    force: bool = typer.Option(False, "--force", help="Redo tasks that already have a description."),
+) -> None:
+    """Replace commit messages with symptom-only bug reports: the linked issue, else an AI rewrite."""
+    from . import describe as describe_mod
+
+    if no_issues and no_rewrite:
+        raise typer.BadParameter("--no-issues and --no-rewrite together leave nothing to do")
+    try:
+        outcomes = describe_mod.describe_tasks(limit=limit, task_ids=task or None, issues=not no_issues,
+                                               rewrite=not no_rewrite, force=force, config=_load_config(),
+                                               log=typer.echo)
+    except ValueError as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(2)
+    counts = {k: sum(o.action == k for o in outcomes) for k in ("issue", "rewrite", "commit", "skipped")}
+    typer.echo(f"described {len(outcomes)} tasks: {counts['issue']} from issues, {counts['rewrite']} rewritten, "
+               f"{counts['commit']} keep the commit message, {counts['skipped']} already done")
+
+
+@app.command()
 def strength(
     limit: Optional[int] = typer.Option(None, help="Measure at most this many tasks."),
     task: Optional[List[str]] = typer.Option(None, "--task", help="Only these task ids (repeatable); always re-measured."),
@@ -116,10 +141,13 @@ def all_(
     since: Optional[str] = typer.Option(None),
     keyword_filter: bool = typer.Option(True, "--keyword-filter/--no-keyword-filter"),
     sandbox: Optional[str] = typer.Option(None, "--sandbox", help=SANDBOX_HELP),
+    describe_: bool = typer.Option(False, "--describe", help="Run `describe` after validate (GitHub lookups, AI rewrites)."),
 ) -> None:
-    """mine, validate, run and report in order."""
+    """mine, validate, (describe,) run and report in order."""
     mine(repo, max_commits=max_commits, since=since, keyword_filter=keyword_filter)
     validate(limit=limit, sandbox=sandbox)
+    if describe_:
+        describe(limit=limit, task=None, no_issues=False, no_rewrite=False, force=False)
     run(agent=agent, limit=limit, task=None, hints=False, sandbox=sandbox)
     report(after_cutoff=False)
 

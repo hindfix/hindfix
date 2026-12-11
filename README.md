@@ -39,6 +39,7 @@ mine  →  validate  →  run  →  report
 | --- | --- |
 | **mine** | Walks the default branch, newest first. A commit becomes a candidate when it changes tests and at most 5 source files (200 lines), and its message mentions a fix. |
 | **validate** | Runs the tests twice on the fix and twice on the commit before it. Keeps the task only if a test fails before and passes after; flaky tests are dropped. |
+| **describe** (optional) | Replaces the commit message the agent would see with a bug report: the GitHub issue the fix links, else an AI rewrite that describes only the symptom. See [Task descriptions](#task-descriptions). |
 | **run** | Gives each agent a fresh copy of the code before the fix, with no history to look up the answer, then scores its changes in a clean copy with the real fix's tests. |
 | **report** | Writes `report.md` and a self-contained `report.html`. |
 
@@ -62,10 +63,11 @@ On a Mac without Docker Desktop: `brew install colima docker && colima start`.
 ```sh
 hindfix mine <repo-path-or-url> [--since 2025-06-01] [--max-commits 500] [--no-keyword-filter]
 hindfix validate [--limit N] [--sandbox docker]      # stops once N tasks are valid
+hindfix describe [--limit N] [--task ID ...] [--no-issues] [--no-rewrite] [--force]
 hindfix strength [--limit N] [--task ID ...] [--max-variants 10] [--sandbox docker]   # optional
 hindfix run --agent NAME [--agent NAME ...] [--limit 10] [--task ID ...] [--hints] [--sandbox docker]
 hindfix report [--after-cutoff]
-hindfix all <repo-path-or-url> --agent NAME [--limit 10] [--sandbox docker]
+hindfix all <repo-path-or-url> --agent NAME [--limit 10] [--sandbox docker] [--describe]
 ```
 
 | Option | Use it to |
@@ -75,6 +77,45 @@ hindfix all <repo-path-or-url> --agent NAME [--limit 10] [--sandbox docker]
 | `--task ID` | rerun specific tasks |
 | `--hints` | also tell the agent the hidden tests' names and the function signatures they call, never the test code; scored as a separate entry, e.g. `claude+hints` (Python repos only) |
 | `--sandbox` | choose `local` or `docker` for this command, overriding `hindfix.toml` |
+| `--describe` | (`all` only) run `describe` between validate and run |
+
+## Task descriptions
+
+By default an agent gets the fix commit's message as its bug report. Commit
+messages often say what to change ("write ESC as `\u001b` instead of `\e`"),
+which makes a task easier than a real bug. `hindfix describe` gives each valid
+task a description of the symptom instead. It is a separate step because it
+uses the network and an AI model; mining and validation stay free and offline.
+
+| Source | Where the text comes from | Honest limits |
+| --- | --- | --- |
+| `issue` | The GitHub issue the commit links: `Fixes #N`, `Closes #N`, `Resolves #N`, or `(#N)` when #N is a pull request whose body links an issue. Title and body only, no comments; patch blocks removed; capped at 4000 characters. | Written before the fix, but reporters sometimes guess the cause or suggest a fix. |
+| `rewrite` | No usable issue: the `[describe]` command rewrites the commit message, given the fix's diff and failing test names, as a short user-side report with no cause, file names or fix. | An AI rewrite can be imperfect: it can leave a hint in, or describe the symptom less precisely than a person would. |
+| `commit` | Nothing usable, or the rewrite failed: the commit message, as before. | Often describes the fix. |
+
+Issues are read through `gh api` when the GitHub CLI is logged in, otherwise
+anonymously (60 requests an hour; on a rate limit `describe` stops asking and
+falls back). Only repos whose `origin` is on GitHub are looked up. The rewrite
+also rates how much the original commit message gives the fix away
+(`commit_hint`: `none`, `some` or `solution`).
+
+The task file keeps the original `statement`, and adds `prompt_statement` (what
+the agent sees), `statement_source`, `statement_ref` (the issue, e.g.
+`owner/repo#123`) and `commit_hint`. Tasks that already have a description are
+skipped unless `--force`; a failed attempt never erases one. When the scored
+tasks use more than one source, the report splits each agent's score by source.
+
+The rewrite command is set in `hindfix.toml`. It runs on your machine, in an
+empty temporary folder, reads the prompt on stdin, and must print a JSON object
+`{"report": "...", "commit_hint": "none|some|solution"}`:
+
+```toml
+[describe]
+cmd = 'claude -p --model claude-sonnet-5-5 --tools "" --safe-mode --setting-sources local --no-session-persistence --output-format text'
+timeout_s = 180
+```
+
+The default runs Claude Code headless with your existing login and no tools.
 
 ### Test strength (optional)
 
@@ -273,7 +314,8 @@ only `~/.cache/hindfix`. Next, most useful first (tracked as issues with the
 
 ## Caveats
 
-- Commit messages can describe the fix, so a task's statement may give it away.
+- Commit messages can describe the fix, so a task's statement may give it away;
+  `hindfix describe` replaces them with issue text or an AI rewrite where it can.
 - Public repositories may be in a model's training data. Fix dates are shown;
   use `--since`, or set each agent's `cutoff` and use `report --after-cutoff`.
 - Costs reported on a subscription login are estimates, not charges.

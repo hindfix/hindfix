@@ -226,6 +226,61 @@ def _cutoff_rows(agents: list[str], latest: dict, tasks: dict[str, Task], cutoff
     return rows
 
 
+# Where a task's description comes from (Task.statement_source, set by `describe`)
+SOURCE_LABELS = {"issue": "linked issue", "rewrite": "AI rewrite", "commit": "commit message"}
+
+
+SOURCES_LEDE = (
+    "Each agent's score split by where the task description came from: the GitHub issue the fix links "
+    "(written before the fix, but may still hint at it), an AI rewrite of the commit message as a "
+    "symptoms-only report (can be imperfect), or the commit message itself (often describes the fix). "
+    "Set by `hindfix describe`; the built-in agents are left out."
+)
+
+
+@dataclass
+class SourceRow:
+    """One agent's score split by where the task description came from."""
+
+    agent: str
+    scores: list[str]  # one per source in ctx["sources"], "n/d (p%)" or "no tasks"
+
+
+def _source_of(t: Task) -> str:
+    return t.statement_source if t.prompt_statement and t.statement_source in SOURCE_LABELS else "commit"
+
+
+def _source_rows(agents: list[str], latest: dict, tasks: dict[str, Task]) -> tuple[list[str], list[SourceRow]]:
+    """(sources present, rows) when the reported tasks use more than one
+    description source; otherwise ([], []), so reports without `describe` don't
+    change. Built-in agents ignore the description and are left out."""
+    present = {_source_of(tasks[tid]) for (tid, _) in latest}
+    sources = [s for s in SOURCE_LABELS if s in present]
+    if len(sources) < 2:
+        return [], []
+    rows = []
+    for a in agents:
+        if a in BUILTIN_AGENTS:
+            continue
+        by: dict[str, list[Result]] = {s: [] for s in sources}
+        for (tid, ag), (_, r) in latest.items():
+            if ag == a:
+                by[_source_of(tasks[tid])].append(r)
+        rows.append(SourceRow(a, [_score(by[s]) for s in sources]))
+    return sources, rows
+
+
+def _with_statement_caveat(caveats: list, tasks: list[Task]) -> list:
+    """Once `describe` has run, say how many tasks still show the commit message."""
+    counts = Counter(_source_of(t) for t in tasks)
+    if not tasks or counts["commit"] == len(tasks):
+        return caveats
+    parts = ", ".join(f"{counts[s]} {SOURCE_LABELS[s]}" for s in SOURCE_LABELS if counts[s])
+    text = (f"Task descriptions shown to agents: {parts}. Commit messages can describe the fix itself; "
+            "issue text can still hint at it, and AI rewrites can be imperfect.")
+    return [(title, text if title == "Statement leakage" else body) for title, body in caveats]
+
+
 def _cutoff_warning(c: CutoffRow) -> str:
     return (f"{c.agent}: {c.before_n} of {c.before_n + c.after_n} dated tasks were fixed on or before its "
             f"training cutoff ({c.cutoff}); its score may reflect memorised fixes.")
@@ -432,6 +487,7 @@ def build_context(out_dir: Path, cutoffs: dict[str, str] | None = None, after_cu
         task_rows.append(TaskRow(t.task_id, _fix_date(t.fix_date), _first_line(t.statement), cells))
 
     cutoff_rows = _cutoff_rows(agent_order, latest, {t.task_id: t for t in valid}, cutoffs)
+    sources, source_rows = _source_rows(agent_order, latest, {t.task_id: t for t in valid})
     empty_message = "No runs yet."
     if cutoff_filter and cutoff_filter["threshold"] and not cutoff_filter["remaining"]:
         empty_message = (f"No tasks left to score: none of the {cutoff_filter['tasks_before']} tasks run has a fix "
@@ -461,9 +517,12 @@ def build_context(out_dir: Path, cutoffs: dict[str, str] | None = None, after_cu
         "tasks": task_rows,
         "cutoff_rows": cutoff_rows,
         "cutoff_warnings": [_cutoff_warning(c) for c in cutoff_rows if c.warn],
+        "sources": [(s, SOURCE_LABELS[s]) for s in sources],
+        "source_rows": source_rows,
+        "sources_lede": SOURCES_LEDE,
         "cutoff_filter_text": _cutoff_filter_text(cutoff_filter),
         "empty_message": empty_message,
-        "caveats": _with_sandbox_caveat(CAVEATS, {r.sandbox for _, r in latest.values() if r.agent not in BUILTIN_AGENTS}),
+        "caveats": _with_sandbox_caveat(_with_statement_caveat(CAVEATS, reported),{r.sandbox for _, r in latest.values() if r.agent not in BUILTIN_AGENTS}),
     }
 
 
@@ -552,6 +611,15 @@ def render_markdown(ctx: dict) -> str:
                     for c in ctx["cutoff_rows"]
                 ],
                 right={2, 3, 4},
+            )
+            L.append("")
+
+        if ctx["source_rows"]:
+            L += ["## Task descriptions", "", SOURCES_LEDE, ""]
+            L += _md_table(
+                ["Agent", *[f"Resolved, {label}" for _, label in ctx["sources"]]],
+                [[_md(s.agent), *s.scores] for s in ctx["source_rows"]],
+                right=set(range(1, len(ctx["sources"]) + 1)),
             )
             L.append("")
 

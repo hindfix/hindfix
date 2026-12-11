@@ -178,8 +178,14 @@ class Task:
     base_commit: str
     fix_commit: str
     fix_date: str  # ISO 8601 committer date of the fix commit
-    statement: str
+    statement: str  # the fix commit's message, kept as mined
+    # Where the text agents see comes from (set by `hindfix describe`):
+    # "commit" (the commit message), "issue" (the linked GitHub issue) or
+    # "rewrite" (an AI rewrite of the commit as a symptoms-only bug report).
     statement_source: str = "commit"
+    prompt_statement: str | None = None  # what the agent sees; None = the cleaned commit message
+    statement_ref: str | None = None  # e.g. "owner/repo#123" for an issue
+    commit_hint: str | None = None  # how much the commit message gives the fix away: none | some | solution
     gold_patch: str = ""
     test_files: list[str] = field(default_factory=list)
     fail_to_pass: list[str] = field(default_factory=list)
@@ -224,6 +230,15 @@ def clean_statement(statement: str) -> str:
     if end < len(lines) and end > 1 and lines[end - 1].strip() == "":
         return "\n".join(lines[:end]).strip()
     return statement.strip()
+
+
+def agent_statement(task: Task) -> str:
+    """The bug report as shown to agents: prompt_statement when `describe` set
+    one, else the commit message without its trailers."""
+    prompt = getattr(task, "prompt_statement", None)
+    if prompt and prompt.strip():
+        return prompt.strip()
+    return clean_statement(task.statement)
 
 
 def load_tasks(status: str | None = None) -> list[Task]:
@@ -443,11 +458,31 @@ def parse_size(value: Any, key: str = "size") -> int | None:
     return n
 
 
+# Claude Code headless, on the host with your login: no tools, no session saved,
+# no CLAUDE.md/plugins/hooks/MCP/user settings. The prompt arrives on stdin.
+DEFAULT_DESCRIBE_CMD = (
+    'claude -p --model claude-sonnet-5-5 --effort medium --tools "" '
+    "--safe-mode --strict-mcp-config --setting-sources local "
+    "--permission-prompts none --no-session-persistence --output-format text --max-budget-usd 0.5"
+)
+
+
+@dataclass
+class DescribeConfig:
+    """[describe] in hindfix.toml: the AI rewrite used by `hindfix describe`.
+    cmd reads the prompt on stdin and prints the reply on stdout; it runs on
+    the host, in an empty temp dir."""
+
+    cmd: str = DEFAULT_DESCRIBE_CMD
+    timeout_s: int = 180
+
+
 @dataclass
 class Config:
     repo: RepoConfig = field(default_factory=RepoConfig)
     agents: dict[str, AgentConfig] = field(default_factory=dict)
     sandbox: SandboxConfig = field(default_factory=SandboxConfig)
+    describe: DescribeConfig = field(default_factory=DescribeConfig)
 
 
 def load_config(path: Path | None = None) -> Config:
@@ -464,7 +499,9 @@ def load_config(path: Path | None = None) -> Config:
     }
     sb_fields = {f.name for f in fields(SandboxConfig)}
     sandbox = SandboxConfig(**{k: v for k, v in raw.get("sandbox", {}).items() if k in sb_fields})
-    return Config(repo=repo, agents=agents, sandbox=sandbox)
+    d_fields = {f.name for f in fields(DescribeConfig)}
+    describe = DescribeConfig(**{k: v for k, v in raw.get("describe", {}).items() if k in d_fields})
+    return Config(repo=repo, agents=agents, sandbox=sandbox, describe=describe)
 
 
 # ---------------------------------------------------------------- git (host side)

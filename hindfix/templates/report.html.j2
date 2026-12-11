@@ -204,6 +204,30 @@ h3 { margin: 0 0 12px; font-size: 17px; }
 </section>
 {% endif %}
 
+{% if source_rows %}
+<section class="band">
+  <div class="inner">
+    <h2>Task descriptions</h2>
+    <p class="lede">{{ sources_lede | inline_code }}</p>
+    <div class="scroll">
+    <table class="sources">
+      <thead><tr>
+        <th>Agent</th>{% for _, label in sources %}<th class="num">Resolved, {{ label }}</th>{% endfor %}
+      </tr></thead>
+      <tbody>
+      {% for s in source_rows %}
+        <tr>
+          <td class="agent">{{ s.agent }}</td>
+          {% for score in s.scores %}<td class="num">{{ score }}</td>{% endfor %}
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+  </div>
+</section>
+{% endif %}
+
 {% if tasks %}
 <section class="band">
   <div class="inner">
