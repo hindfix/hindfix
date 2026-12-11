@@ -230,8 +230,14 @@ async def _upstream_server(keys):
 
     async def serve(r, w):
         head = await r.readuntil(b"\r\n\r\n")
-        n = int(dict(parse_head(head[:-4])[1]).get("Content-Length", "0"))
-        body = await r.readexactly(n)
+        hdrs = {k.lower(): v for k, v in parse_head(head[:-4])[1]}
+        if hdrs.get("transfer-encoding", "").lower() == "chunked":
+            # read the whole chunked body before answering, as a real server does
+            # (answering first and closing races the proxy still sending it)
+            await r.readuntil(b"0\r\n\r\n")
+            body = b""
+        else:
+            body = await r.readexactly(int(hdrs.get("content-length", "0")))
         echo = json.dumps({"head": head.decode(), "body": body.decode()}).encode()
         w.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: keep-alive\r\n"
                 b"Content-Length: " + str(len(echo)).encode() + b"\r\n\r\n" + echo)
