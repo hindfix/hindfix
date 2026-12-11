@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import abc
 import contextlib
+import json
 import os
 import re
 import secrets
@@ -34,7 +35,7 @@ import sys
 import tempfile
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterator, Sequence
 
@@ -77,6 +78,8 @@ class Workspace:
     token: str = ""
     # The workspace path as the agent sees it (a container path under Docker).
     agent_workspace: str = ""
+    # env name -> placeholder, while the proxy injects the real value (agent phase)
+    placeholders: dict[str, str] = field(default_factory=dict)
 
     @property
     def prompt_file(self) -> Path:
@@ -107,25 +110,34 @@ class Sandbox(abc.ABC):
     # agents must not run them again at act time.
     bakes_setup: bool = False
     name: str = "local"
+    # True when the backend can keep credentials out of the agent (set_phase inject)
+    injects: bool = False
 
     def reap(self, ws: Workspace) -> list[int]:
         """Kill every process still running for `ws` (after the agent phase)."""
         return reap_workspace(ws)
 
     def set_phase(self, ws: Workspace, phase: str, hosts: Sequence[str] | None = None,
-                  registries: bool = False) -> None:
+                  registries: bool = False, inject: Inject | None = None) -> None:
         """Tell the sandbox what runs next in `ws` (one of PHASES), so it can
-        give it only the network that needs (see phase_hosts). `hosts` and
-        `registries` apply to the agent phase only. Call it between commands,
-        never while one runs. The local backend has no network control."""
+        give it only the network that needs (see phase_hosts). `hosts`,
+        `registries` and `inject` apply to the agent phase only; with `inject`
+        (backends with `injects` only) the agent gets placeholders for those
+        env names (ws.placeholders, used by env()) and the proxy the real
+        values. Call it between commands, never while one runs. The local
+        backend has no network control."""
         _check_phase(phase)
+        ws.placeholders = {}
 
     @abc.abstractmethod
-    def workspace(self, image_setup: Sequence[str] = (), trusted: bool = False) -> contextlib.AbstractContextManager[Workspace]:
+    def workspace(self, image_setup: Sequence[str] = (), trusted: bool = False,
+                  intercept: Sequence[str] = ()) -> contextlib.AbstractContextManager[Workspace]:
         """Context manager: create a fresh workspace root (layout above) and
         delete it entirely on exit, even on error. `trusted` workspaces run only
         the repo's own commits (validation), never agent code; backends may
-        share state such as the pip cache with them only."""
+        share state such as the pip cache with them only. `intercept`: hosts
+        the agent phase may inject credentials for (backends with `injects`
+        make the workspace's CA for them)."""
 
     @abc.abstractmethod
     def create_venv(self, ws: Workspace, python: str) -> RunResult:
@@ -151,9 +163,39 @@ class Sandbox(abc.ABC):
         - PIP_DISABLE_PIP_VERSION_CHECK=1, PYTHONDONTWRITEBYTECODE=1,
           LANG/LC_ALL=C.UTF-8 if not given
         - HINDFIX_WORKSPACE = ws.workspace, HINDFIX_PROMPT_FILE = ws.prompt_file
-        - each name in `passthrough` copied from os.environ if set
+        - each name in `passthrough` copied from os.environ if set; a name
+          the proxy injects (ws.placeholders) gets its placeholder instead
         - `extra` applied last
         Nothing else from os.environ."""
+
+
+@dataclass
+class Inject:
+    """Credential injection for an agent: the env `names` whose real values
+    the proxy holds, the `hosts` it intercepts for them, and the `endpoints`
+    ("POST /v1/messages") allowed there."""
+
+    names: list[str]
+    hosts: list[str]
+    endpoints: list[str]
+
+
+def placeholder_for(real: str) -> str:
+    """A random stand-in for a credential. It keeps a recognisable key prefix
+    (e.g. "sk-ant-oat01-") so CLIs that tell key types apart by prefix still
+    do; nothing else of the real value."""
+    m = re.match(r"(sk-ant-[a-z]+\d*-)", real)
+    return (m.group(1) if m else "") + "hindfix-placeholder-" + secrets.token_hex(24)
+
+
+def _passthrough(ws: Workspace, names: Sequence[str]) -> dict[str, str]:
+    out = {}
+    for name in names:
+        if name in ws.placeholders:
+            out[name] = ws.placeholders[name]
+        elif name in os.environ:
+            out[name] = os.environ[name]
+    return out
 
 
 # ---------------------------------------------------------------- network phases
@@ -664,6 +706,8 @@ class DockerSandbox(Sandbox):
         self._proxy_code = ""
         self.phase: str | None = None  # None until the first set_phase: nothing allowed
         self._offline = False  # the container is disconnected from its network (tests phase)
+        self._intercept: list[str] = []  # hosts the open workspace's CA covers (credential injection)
+        self.injects = network == "allowlist"
         self.node = node  # set for JavaScript repos: the image is node:<node>-slim based
         self.memory, self.cpus, self.pids_limit = memory, cpus, pids_limit
         from .models import parse_size
@@ -725,10 +769,13 @@ class DockerSandbox(Sandbox):
         self._docker("network", "create", "--internal", *labels, self._net, timeout=60)
         name = f"hindfix-proxy-{token[:12]}"
         code = (Path(__file__).parent / "netproxy.py").read_text()
-        # it starts with nothing allowed; set_phase opens what each phase needs
+        # it starts with nothing allowed; set_phase opens what each phase needs.
+        # /keys: the workspace CA's key and leaf keys (credential injection), in
+        # RAM, readable by the proxy's user only; gone with the container
         self._docker("run", "-d", "--rm", "--name", name, *labels, "--network", "bridge",
                      "--user", "65534:65534", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                      "--read-only", "--memory", "256m", "--pids-limit", "256",
+                     "--tmpfs", "/keys:size=1m,mode=0700,uid=65534,gid=65534",
                      "--entrypoint", "python3", image, "-c", code, timeout=120)
         self._proxy, self._proxy_code, self._gen = name, code, 0
         self._docker("network", "connect", self._net, name, timeout=60)
@@ -743,27 +790,95 @@ class DockerSandbox(Sandbox):
             time.sleep(0.2)
         return f"http://{ip}:3128"
 
+    # Where the workspace CA is mounted in the agent's container (credential injection).
+    TRUST_DIR = "/etc/hindfix-ca"
+    SYSTEM_BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
+    _system_bundles: dict[str, str | None] = {}  # image -> its CA bundle (None: it has none)
+
+    def _system_bundle(self, image: str) -> str | None:
+        if image not in self._system_bundles:
+            r = self._docker("run", "--rm", "--network", "none", "--entrypoint", "cat", image,
+                             self.SYSTEM_BUNDLE, timeout=60, check=False)
+            self._system_bundles[image] = r.stdout if r.returncode == 0 and "BEGIN CERTIFICATE" in r.stdout else None
+        return self._system_bundles[image]
+
+    def _make_trust(self, root: Path, image: str, hosts: Sequence[str]) -> list[str]:
+        """Have the proxy make this workspace's CA (name-constrained to
+        `hosts`; its key never leaves the proxy container) and return the
+        `docker run` arguments that make the agent's container trust it: the
+        system bundle plus the CA mounted over the image's (curl, OpenSSL,
+        Python), and NODE_EXTRA_CA_CERTS (Node, Bun: Claude Code),
+        SSL_CERT_FILE and REQUESTS_CA_BUNDLE (Python clients with their own
+        bundle) pointing at it. Read-only: the agent can't change what it trusts."""
+        from .models import parse_hosts
+
+        names = parse_hosts(list(hosts), "inject hosts") or []
+        r = self._docker("exec", self._proxy, "python3", "-c", self._proxy_code, "ca", *names, timeout=60, check=False)
+        if r.returncode != 0 or "BEGIN CERTIFICATE" not in r.stdout:
+            raise RuntimeError("allowlist proxy could not make the workspace CA: " + (r.stdout + r.stderr).strip()[-500:])
+        ca = r.stdout
+        trust = root / ".trust"
+        trust.mkdir()
+        system = self._system_bundle(image)
+        write_fresh(trust / "ca.pem", ca.encode())
+        write_fresh(trust / "bundle.pem", ((system or "").rstrip("\n") + "\n" + ca).lstrip().encode())
+        self._intercept = list(names)
+        args = ["-v", f"{trust}:{self.TRUST_DIR}:ro"]
+        if system is not None:
+            args += ["-v", f"{trust / 'bundle.pem'}:{self.SYSTEM_BUNDLE}:ro"]
+        for k, v in (("NODE_EXTRA_CA_CERTS", "ca.pem"), ("SSL_CERT_FILE", "bundle.pem"),
+                     ("REQUESTS_CA_BUNDLE", "bundle.pem")):
+            args += ["-e", f"{k}={self.TRUST_DIR}/{v}"]
+        return args
+
     def set_phase(self, ws: Workspace, phase: str, hosts: Sequence[str] | None = None,
-                  registries: bool = False) -> None:
+                  registries: bool = False, inject: Inject | None = None) -> None:
         """network = "allowlist": switch the proxy to this phase's hosts (it
         drops every open connection first and confirms), and for the tests
         phase also take the container off its network, so it has nothing but
         loopback. Raises if the switch can't be confirmed: the workspace must
-        not go on with the previous phase's hosts."""
+        not go on with the previous phase's hosts.
+
+        `inject` (agent phase): for each of its names set in this process's
+        environment, the agent gets a fresh placeholder (ws.placeholders) and
+        the proxy the real value, which it swaps in on requests to the
+        intercepted hosts (those of inject.hosts the phase allows; the
+        workspace must have been opened with them in `intercept`). Every other
+        phase switch makes the proxy forget the credentials."""
         _check_phase(phase)
+        ws.placeholders = {}
         if self.network != "allowlist" or not self._container or not self._proxy:
             self.phase = phase  # bridge / none: the same network throughout, as configured
             return
         allow = phase_hosts(phase, self.install_hosts, self.agent_hosts, hosts, registries)
         from .models import parse_hosts
+        from .netproxy import allowed
 
         allow = parse_hosts(allow, f"{phase} hosts") or []  # only names reach the proxy's command line
+        spec: dict = {}
+        placeholders: dict[str, str] = {}
+        if inject is not None and phase == "agent":
+            missing = [h for h in inject.hosts if h not in self._intercept]
+            if missing:
+                raise RuntimeError(f"credential injection for {missing[0]}: open the workspace with "
+                                   "intercept=<the inject hosts> so it gets a CA for them")
+            creds = {}
+            for name in inject.names:
+                if os.environ.get(name):
+                    placeholders[name] = placeholder_for(os.environ[name])
+                    creds[placeholders[name]] = os.environ[name]
+            # hosts the phase doesn't allow are unreachable anyway: nothing to intercept there
+            spec = {"intercept": {h: list(inject.endpoints) for h in inject.hosts if allowed(h, allow)},
+                    "creds": creds}
         self._gen += 1
-        r = self._docker("exec", self._proxy, "python3", "-c", self._proxy_code, "control", str(self._gen),
-                         phase, ",".join(allow) or "-", timeout=30, check=False)
+        # the spec (with the credentials) goes on stdin, never on a command line
+        r = self._docker("exec", "-i", self._proxy, "python3", "-c", self._proxy_code, "control", str(self._gen),
+                         phase, ",".join(allow) or "-", timeout=30, check=False,
+                         input=json.dumps(spec) + "\n")
         if r.returncode != 0 or not r.stdout.startswith(f"OK {self._gen} "):
             raise RuntimeError(f"allowlist proxy did not switch to the {phase} phase: "
                                + (r.stdout + r.stderr).strip()[-500:])
+        ws.placeholders = placeholders
         if phase == "tests" and not self._offline:
             self._docker("network", "disconnect", "--force", self._net, self._container, timeout=60)
             self._offline = True
@@ -796,9 +911,18 @@ class DockerSandbox(Sandbox):
         if self._proxy:
             with contextlib.suppress(Exception):
                 for phase, denied in self.blocked().items():
-                    print(f"hindfix: blocked network access during {phase}: " + ", ".join(denied[:10])
-                          + ("" if len(denied) <= 10 else f" and {len(denied) - 10} more")
-                          + f" ({self._PHASE_KEYS.get(phase, 'see [sandbox] in hindfix.toml')})", file=sys.stderr)
+                    # "host METHOD /path (why)": a request the credential proxy refused
+                    api = [d for d in denied if " /" in d or d.endswith("malformed request")]
+                    hosts = [d for d in denied if d not in api]
+                    for items, what, key in ((hosts, "blocked network access", self._PHASE_KEYS.get(
+                                                  phase, "see [sandbox] in hindfix.toml")),
+                                             (api, "refused model API requests",
+                                              "endpoints: [agents.<name>] inject_endpoints; only the "
+                                              "key hindfix gave the agent is let through")):
+                        if items:
+                            print(f"hindfix: {what} during {phase}: " + ", ".join(items[:10])
+                                  + ("" if len(items) <= 10 else f" and {len(items) - 10} more")
+                                  + f" ({key})", file=sys.stderr)
             with contextlib.suppress(Exception):
                 self._docker("rm", "-f", self._proxy, timeout=60, check=False)
             self._proxy = None
@@ -816,9 +940,11 @@ class DockerSandbox(Sandbox):
         e.update(extra or {})
         return e
 
-    def _docker(self, *args: str, timeout: float = 120, check: bool = True) -> subprocess.CompletedProcess:
+    def _docker(self, *args: str, timeout: float = 120, check: bool = True,
+                input: str | None = None) -> subprocess.CompletedProcess:
+        stdin = {"input": input} if input is not None else {"stdin": subprocess.DEVNULL}
         proc = subprocess.run([self.docker, *args], env=self._client_env(), capture_output=True,
-                              text=True, errors="replace", timeout=timeout, stdin=subprocess.DEVNULL)
+                              text=True, errors="replace", timeout=timeout, **stdin)
         if check and proc.returncode != 0:
             raise RuntimeError(f"docker {args[0]} failed ({proc.returncode}): {proc.stderr.strip()[-2000:]}")
         return proc
@@ -982,7 +1108,7 @@ class DockerSandbox(Sandbox):
     # ------------------------------------------------------------ workspace
 
     @contextlib.contextmanager
-    def _workspace(self, image_setup: Sequence[str], trusted: bool) -> Iterator[Workspace]:
+    def _workspace(self, image_setup: Sequence[str], trusted: bool, intercept: Sequence[str] = ()) -> Iterator[Workspace]:
         if self._active:
             raise RuntimeError("a workspace is already open on this sandbox (one at a time)")
         from .images import agent_image
@@ -1026,6 +1152,8 @@ class DockerSandbox(Sandbox):
                         # Node's built-in fetch (corepack, some CLIs) ignores the
                         # variables above unless told to (Node >= 22.21)
                         "-e", "NODE_USE_ENV_PROXY=1"]
+                if intercept:
+                    net += self._make_trust(root, image, intercept)
             else:
                 net = ["--network", self.network]
             args = ["run", "-d", "--rm", "--init", "--name", name, "--hostname", "hindfix", *net, *labels,
@@ -1053,6 +1181,7 @@ class DockerSandbox(Sandbox):
             self._stop_proxy()
             self._container = None
             self.phase, self._offline = None, False
+            self._intercept = []
             self._paused = False
             self._maps = []
             self._root = None
@@ -1060,8 +1189,9 @@ class DockerSandbox(Sandbox):
                 _force_rmtree(root)
             self._active = False
 
-    def workspace(self, image_setup: Sequence[str] = (), trusted: bool = False) -> contextlib.AbstractContextManager[Workspace]:
-        return self._workspace(image_setup, trusted)
+    def workspace(self, image_setup: Sequence[str] = (), trusted: bool = False,
+                  intercept: Sequence[str] = ()) -> contextlib.AbstractContextManager[Workspace]:
+        return self._workspace(image_setup, trusted, intercept)
 
     # ------------------------------------------------------------ venv
 
@@ -1105,9 +1235,7 @@ class DockerSandbox(Sandbox):
             "GIT_CONFIG_KEY_0": "safe.directory",
             "GIT_CONFIG_VALUE_0": "*",
         }
-        for name in passthrough:
-            if name in os.environ:
-                e[name] = os.environ[name]
+        e.update(_passthrough(ws, passthrough))
         if extra:
             e.update(extra)
         return e  # host paths; run() maps them to container paths
@@ -1352,7 +1480,8 @@ class LocalSandbox(Sandbox):
                 _force_rmtree(root)
             self._active = False
 
-    def workspace(self, image_setup: Sequence[str] = (), trusted: bool = False) -> contextlib.AbstractContextManager[Workspace]:
+    def workspace(self, image_setup: Sequence[str] = (), trusted: bool = False,
+                  intercept: Sequence[str] = ()) -> contextlib.AbstractContextManager[Workspace]:
         return self._workspace()  # local backend: agents run their own setup; no isolation to vary
 
     # ------------------------------------------------------------ venv
@@ -1413,9 +1542,7 @@ class LocalSandbox(Sandbox):
             "TMPDIR": str(ws.root / "tmp"),
             "HINDFIX_WS_TOKEN": ws.token,
         }
-        for name in passthrough:
-            if name in os.environ:
-                e[name] = os.environ[name]
+        e.update(_passthrough(ws, passthrough))
         if extra:
             e.update(extra)
         return e

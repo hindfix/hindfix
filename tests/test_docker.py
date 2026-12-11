@@ -460,3 +460,81 @@ def test_disk_limit_is_the_recorded_reason(tmp_path, monkeypatch):
     outcome, cap = run_agent_phase(sb, repo, task, agent, RepoConfig(language="javascript", install="true"), TextLog())
     assert cap.error and cap.error.startswith("disk_limit") and cap.patch == b""
     assert outcome.error == cap.error
+
+
+# ---------------------------------------------------------------- credential injection (#5)
+
+INJECT_PROBE = r'''
+import json, os, socket, ssl, subprocess, sys, urllib.request, urllib.error
+def call(method, path, key):
+    rq = urllib.request.Request("https://api.anthropic.com" + path, method=method, data=b"{}" if method == "POST" else None,
+                                headers={"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"})
+    try:
+        r = urllib.request.urlopen(rq, timeout=30)
+        return [r.status, r.read().decode()[:300]]
+    except urllib.error.HTTPError as e:
+        return [e.code, e.read().decode()[:300]]
+    except Exception as e:
+        return [type(e).__name__, str(e)[:300]]
+def issuer(host):
+    p = os.environ["HTTPS_PROXY"].split("//")[1].rsplit(":", 1)
+    s = socket.create_connection((p[0], int(p[1])), timeout=20)
+    s.sendall(f"CONNECT {host}:443 HTTP/1.1\r\nHost: {host}:443\r\n\r\n".encode())
+    reply = b""
+    while b"\r\n\r\n" not in reply:
+        reply += s.recv(1)
+    t = ssl.create_default_context().wrap_socket(s, server_hostname=host)
+    return dict(x[0] for x in t.getpeercert()["issuer"]).get("commonName", "")
+key = os.environ["ANTHROPIC_API_KEY"]
+print(json.dumps({"key": key, "ok": call("POST", "/v1/messages", key),
+                  "own": call("POST", "/v1/messages", "sk-ant-api03-agents-own-key"),
+                  "models": call("GET", "/v1/models", key),
+                  "api_issuer": issuer("api.anthropic.com"), "pypi_issuer": issuer("pypi.org"),
+                  "curl": subprocess.run(["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "-X", "POST",
+                                          "-H", "x-api-key: " + key, "https://api.anthropic.com/v1/messages"],
+                                         capture_output=True, text=True).stdout,
+                  "keys_dir": os.path.exists("/keys"),
+                  "found": subprocess.run(["grep", "-rlsF", sys.argv[1], "/workspace", "/task",
+                                           "/home/hindfix", "/tmp", "/etc/hindfix-ca", "/proc/self/environ"],
+                                          capture_output=True, text=True).stdout}))
+'''
+
+
+def test_proxy_injects_the_credential(sb, monkeypatch):
+    """The agent's container holds a placeholder; the proxy swaps the real key
+    in for the Anthropic API (TLS through the workspace CA), refuses another
+    key and other endpoints, lists both as blocked, and leaves other hosts as
+    plain tunnels. The fake key below only ever reaches Anthropic, which
+    answers 401."""
+    import json
+    from hindfix.sandbox import Inject
+
+    fake = "sk-ant-api03-hindfix-test-" + os.urandom(8).hex()
+    monkeypatch.setenv("ANTHROPIC_API_KEY", fake)
+    inject = Inject(["ANTHROPIC_API_KEY"], ["api.anthropic.com"], ["POST /v1/messages"])
+    with sb.workspace(intercept=inject.hosts) as ws:
+        sb.set_phase(ws, "install")
+        sb.set_phase(ws, "agent", registries=True, inject=inject)
+        path = ws.root / "tmp" / "probe.py"
+        path.write_text(INJECT_PROBE)
+        env = sb.env(ws, passthrough=["ANTHROPIC_API_KEY"])
+        r = sb.run(f"python3 {path} {fake[-16:]}", cwd=ws.workspace, env=env, timeout=180)
+        assert r.exit_code == 0, r.stdout + r.stderr
+        out = json.loads(r.stdout)
+        blocked = sb.blocked()
+        trust = (ws.root / ".trust" / "ca.pem").read_text()
+        sb.set_phase(ws, "tests")
+        assert ws.placeholders == {}
+    assert out["key"] != fake and out["key"].startswith("sk-ant-api03-hindfix-placeholder-")
+    # reached Anthropic with the real (here: fake) key: its own 401, not the proxy's 403
+    assert out["ok"][0] == 401 and "authentication_error" in out["ok"][1], out["ok"]
+    assert out["curl"] == "401"  # curl trusts it too (the system bundle)
+    assert out["own"][0] == 403 and "hindfix sandbox refused" in out["own"][1]
+    assert out["models"][0] == 403 and "endpoint not allowed" in out["models"][1]
+    assert out["api_issuer"].startswith("hindfix workspace CA") and not out["pypi_issuer"].startswith("hindfix")
+    assert not out["keys_dir"] and out["found"] == "", out["found"]  # the real key is nowhere in the container
+    assert "BEGIN CERTIFICATE" in trust and "PRIVATE KEY" not in trust
+    denied = blocked["agent"]
+    assert "api.anthropic.com GET /v1/models (endpoint not allowed)" in denied
+    assert any(d.startswith("api.anthropic.com POST /v1/messages (x-api-key is not the key") for d in denied)
+    assert not any(fake in d for d in denied)

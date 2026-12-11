@@ -46,7 +46,8 @@ def validation_logs_dir() -> Path:
     return state_dir() / "validation"
 
 
-from .netproxy import DEFAULT_AGENT_HOSTS, DEFAULT_INSTALL_HOSTS  # noqa: E402 - shared with the sandbox
+from .netproxy import (ANTHROPIC_ENDPOINTS, DEFAULT_AGENT_HOSTS, DEFAULT_INJECT_HOSTS,  # noqa: E402 - shared with the sandbox
+                       DEFAULT_INSTALL_HOSTS, parse_endpoints)
 
 # ---------------------------------------------------------------- language profiles
 #
@@ -408,12 +409,60 @@ class AgentConfig:
     allow_hosts: list[str] | None = None
     # also allow the package registries ([sandbox] install_hosts) while it works
     registries: bool = False
+    # Credential injection (docker, network = "allowlist"): these env names reach
+    # the agent as placeholders; the proxy holds the real values and swaps them
+    # in on requests to inject_hosts, for inject_endpoints only. None = the
+    # Anthropic credentials (INJECT_AUTO) that `env` passes through; [] = off.
+    inject: list[str] | None = None
+    inject_hosts: list[str] | None = None  # None = ["api.anthropic.com"]
+    inject_endpoints: list[str] | None = None  # None = the Anthropic API's (netproxy.ANTHROPIC_ENDPOINTS)
 
     def __post_init__(self) -> None:
         self.cutoff = parse_cutoff(self.cutoff, self.name)
         self.allow_hosts = parse_hosts(self.allow_hosts, f"[agents.{self.name}] allow_hosts")
         if not isinstance(self.registries, bool):
             raise ValueError(f"[agents.{self.name}] registries must be true or false, got {self.registries!r}")
+        where = f"[agents.{self.name}]"
+        if self.inject is not None:
+            if isinstance(self.inject, str) or not isinstance(self.inject, (list, tuple)) or not all(
+                    isinstance(n, str) and ENV_NAME_RE.fullmatch(n) for n in self.inject):
+                raise ValueError(f'{where} inject must be a list of environment variable names, '
+                                 f'e.g. ["ANTHROPIC_API_KEY"]; got {self.inject!r}')
+            fixed = {e.split("=", 1)[0] for e in self.env if "=" in e}
+            if fixed & set(self.inject):
+                raise ValueError(f"{where} inject: {sorted(fixed & set(self.inject))[0]} is set in env with a "
+                                 "value; inject takes names whose value comes from your shell")
+            self.inject = list(dict.fromkeys(self.inject))
+        custom_hosts = self.inject_hosts is not None
+        hosts = parse_hosts(self.inject_hosts, f"{where} inject_hosts")
+        if hosts is not None and any(h.startswith(".") for h in hosts):
+            raise ValueError(f"{where} inject_hosts: name each host exactly (no leading dot)")
+        self.inject_hosts = list(DEFAULT_INJECT_HOSTS) if hosts is None else hosts
+        if self.inject_endpoints is None:
+            if custom_hosts and set(self.inject_hosts) - set(DEFAULT_INJECT_HOSTS) and self.injected_names:
+                raise ValueError(f'{where} inject_hosts: list the endpoints the agent may use with the injected '
+                                 'credential in inject_endpoints, e.g. ["POST /v1/chat/completions"]')
+            self.inject_endpoints = list(ANTHROPIC_ENDPOINTS)
+        else:
+            if isinstance(self.inject_endpoints, str) or not isinstance(self.inject_endpoints, (list, tuple)):
+                raise ValueError(f'{where} inject_endpoints must be a list such as ["POST /v1/messages"]')
+            try:
+                parse_endpoints(self.inject_endpoints)
+            except ValueError as e:
+                raise ValueError(f"{where} inject_endpoints: {e}") from None
+            self.inject_endpoints = list(self.inject_endpoints)
+
+    @property
+    def injected_names(self) -> list[str]:
+        """The env names whose real value the proxy holds instead of the agent."""
+        if self.inject is not None:
+            return list(self.inject)
+        return [e for e in self.env if e in INJECT_AUTO]
+
+
+# Injected by default when an agent's env passes them through.
+INJECT_AUTO = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")
+ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 CUTOFF_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -580,6 +629,10 @@ def load_config(path: Path | None = None) -> Config:
     repo_fields = {f.name for f in fields(RepoConfig)}
     repo = RepoConfig(**{k: v for k, v in raw.get("repo", {}).items() if k in repo_fields})
     agent_fields = {f.name for f in fields(AgentConfig)} - {"name"}
+    for name, a in raw.get("agents", {}).items():
+        unknown = sorted(set(a) - agent_fields) if isinstance(a, dict) else []
+        if unknown:  # a misspelt inject key must not silently hand the agent its real key
+            raise ValueError(f"unknown [agents.{name}] key {unknown[0]!r}; known: {', '.join(sorted(agent_fields))}")
     agents = {
         name: AgentConfig(name=name, **{k: v for k, v in a.items() if k in agent_fields})
         for name, a in raw.get("agents", {}).items()

@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .models import PYTHON, AgentConfig, Config, LanguageProfile, Task, agent_statement
-from .sandbox import RunResult, Sandbox, Workspace, write_fresh
+from .sandbox import Inject, RunResult, Sandbox, Workspace, write_fresh
 
 PROMPT_TEMPLATE = """You are in a {language} repository at {workspace}. A bug has been reported:
 ---
@@ -55,6 +55,8 @@ class Agent:
     # `registries`. Built-in agents need none.
     allow_hosts: tuple[str, ...] | list[str] | None = ()
     registries: bool = False
+    # Credentials the proxy holds for it (docker allowlist); None: nothing injected.
+    inject: Inject | None = None
 
     def act(self, sb: Sandbox, ws: Workspace, task: Task) -> AgentOutcome:
         raise NotImplementedError
@@ -100,10 +102,14 @@ class ShellAgent(Agent):
         self.cfg = cfg
         self.name = cfg.name
         self.allow_hosts, self.registries = cfg.allow_hosts, cfg.registries
+        names = cfg.injected_names
+        self.inject = Inject(names, list(cfg.inject_hosts or ()), list(cfg.inject_endpoints or ())) if names else None
 
     def act(self, sb: Sandbox, ws: Workspace, task: Task) -> AgentOutcome:
-        # env entries: "NAME" copies NAME from the host if set; "NAME=value" sets it
-        names = [e for e in self.cfg.env if "=" not in e]
+        # env entries: "NAME" copies NAME from the host if set; "NAME=value" sets it.
+        # Injected names get the placeholder the sandbox made for them (sb.env).
+        names = list(dict.fromkeys([e for e in self.cfg.env if "=" not in e]
+                                   + (self.inject.names if self.inject else [])))
         fixed = dict(e.split("=", 1) for e in self.cfg.env if "=" in e)
         env = sb.env(ws, passthrough=names, home=self.cfg.home, extra=fixed)
         out = AgentOutcome()

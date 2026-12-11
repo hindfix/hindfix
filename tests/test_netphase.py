@@ -117,8 +117,8 @@ class Recording(LocalSandbox):
         super().__init__()
         self.events: list[tuple] = []
 
-    def set_phase(self, ws, phase, hosts=None, registries=False):
-        super().set_phase(ws, phase, hosts, registries)
+    def set_phase(self, ws, phase, hosts=None, registries=False, **kw):
+        super().set_phase(ws, phase, hosts, registries, **kw)
         self.events.append(("phase", phase, None if hosts is None else list(hosts), registries))
 
     def run(self, cmd, cwd, env=None, timeout=600):

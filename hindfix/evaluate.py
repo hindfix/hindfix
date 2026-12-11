@@ -136,7 +136,10 @@ def run_agent_phase(
     """Prepare the history-free workspace, run the agent, capture its patch."""
     acfg = getattr(agent, "cfg", None)  # shell agents; built-ins have no setup
     image_setup = (*acfg.docker_setup, *acfg.setup) if acfg else ()
-    with sb.workspace(image_setup=image_setup) as ws:
+    # the proxy holds the agent's credential where the backend can (docker allowlist);
+    # elsewhere the agent gets the real value, as its env says
+    inject = agent.inject if sb.injects else None
+    with sb.workspace(image_setup=image_setup, **({"intercept": inject.hosts} if inject else {})) as ws:
         export_tree(repo, task.base_commit, ws.workspace)
         init_single_commit(ws.workspace)
         base_sha = _head(ws)  # recorded before the agent can touch .git
@@ -147,7 +150,8 @@ def run_agent_phase(
             prompt = render_prompt(task, ws, cfg.profile)
         write_fresh(ws.prompt_file, prompt.encode())
         # docker allowlist: the agent's own API host(s), registries only if it opted in
-        sb.set_phase(ws, "agent", hosts=agent.allow_hosts, registries=agent.registries)
+        sb.set_phase(ws, "agent", hosts=agent.allow_hosts, registries=agent.registries,
+                     **({"inject": inject} if inject else {}))
         outcome = agent.act(sb, ws, task)
         reaped = sb.reap(ws)  # nothing may keep running past the agent phase
         hit = next((s.limit for s in outcome.steps if s.limit), None)

@@ -301,6 +301,9 @@ timeout_s = 900
 # cutoff = "2026-03-01"   # the model's training cutoff, "YYYY-MM-DD"
 # allow_hosts = ["api.example.com"]   # docker: the hosts it may reach (default: api.anthropic.com)
 # registries = false                  # docker: also the package registries while it works
+# inject = ["MY_AGENT_API_KEY"]       # docker: the proxy holds these, the agent gets placeholders
+# inject_hosts = ["api.example.com"]  #   where the proxy swaps them in (default: api.anthropic.com)
+# inject_endpoints = ["POST /v1/chat/completions"]   # and for which requests only
 ```
 
 The agent runs in the workspace and must edit files and exit. It sees only the
@@ -317,8 +320,10 @@ published; the shipped claude agent sets none.
 The shipped **claude** agent runs Claude Code headless with your CLAUDE.md,
 plugins, hooks, MCP servers and user settings turned off, and a $1 budget cap
 per task. In Docker (the default) it needs a token: run `claude setup-token`
-and export `CLAUDE_CODE_OAUTH_TOKEN`. On the local backend it uses your
-existing login, but only with the unsafe-local opt-in (see [Isolation](#isolation)).
+and export `CLAUDE_CODE_OAUTH_TOKEN`. The token stays with hindfix's proxy: the
+agent only gets a placeholder (see [credential injection](#credential-injection)).
+On the local backend it uses your existing login, but only with the unsafe-local
+opt-in (see [Isolation](#isolation)).
 
 ## Isolation
 
@@ -392,10 +397,50 @@ config are kept but flagged in the report.
   install and agent phases where `install_hosts` or `agent_hosts` is not set,
   so a config that relied on it behaves as before, except that tests now get no
   network. Replace it with the two keys to get the split.
+- <a id="credential-injection"></a>**Credential injection (default for the
+  Anthropic API).** The agent never gets its real API key or token. When an
+  agent's `env` passes `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` through,
+  its container gets a random placeholder instead (a fresh one per workspace),
+  and hindfix hands the real value to the workspace's proxy for the agent phase
+  only. For `api.anthropic.com` the proxy terminates TLS itself and, per
+  request:
+  - lets through only `POST /v1/messages`, `POST /v1/messages/count_tokens`
+    and the two read-only lookups Claude Code makes at start,
+    `GET /api/claude_code/policy_limits` and `GET /api/claude_code/settings`
+    (your organisation's limits and managed settings, which it then applies);
+    any query string passes,
+  - requires every `Authorization: Bearer …` / `x-api-key` header to carry the
+    placeholder, and swaps the real value in,
+  - refuses any other endpoint, a missing or different key, a `Host` header for
+    another name, and ambiguous bodies, with a 403 that is listed with the
+    workspace's blocked requests,
+  - forwards the rest to the real `api.anthropic.com` over verified TLS, without
+    cookies, one request per connection.
+
+  The proxy's certificates come from a CA made for that workspace alone, inside
+  the proxy container with openssl, and name-constrained to the intercepted
+  host(s). Its private key lives in RAM in the proxy container and dies with
+  it; the agent's container only gets the certificate, read-only: merged into
+  the system bundle and named by `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and
+  `REQUESTS_CA_BUNDLE`. Other hosts (the registries) stay plain tunnels the
+  proxy can't read. The real value never enters the container's environment or
+  files, and never appears in a command line or log.
+
+  For another API, list the names and say where they go:
+  `inject = ["OPENAI_API_KEY"]`, `inject_hosts = ["api.openai.com"]` and
+  `inject_endpoints = ["POST /v1/responses"]` (required for hosts other than
+  `api.anthropic.com`; each entry is `"METHOD /exact/path"`). `inject = []`
+  turns it off and passes the real value, as before. Injection needs the docker
+  backend with `network = "allowlist"`; with `bridge`, `none` or the local
+  backend the agent gets the real value. A CLI that pins certificates or ignores
+  all of the trust settings above can't work with it: set `inject = []` for it.
+  Misspelt `[agents.<name>]` keys are an error, so a typo can't silently hand
+  an agent its key.
 - **What the allowlist doesn't stop.** An agent can still send your code to a
-  host it is allowed, such as its model API (with a key of its own, too: the
-  proxy can't tell keys apart), and it can read the API token it is given: use
-  a separate, spend-capped key. Install commands run code from the repo (and,
+  host it is allowed, such as its model API: with injection, only as requests
+  to the model under your key (a key of its own is refused). Without injection
+  (other APIs, `inject = []`) it can read the key it is given and use one of its
+  own: use a separate, spend-capped key. Install commands run code from the repo (and,
   when scoring, from the agent's patch) with the registries open, so a patch
   could upload something while it is installed, though it can't reach the model
   API then. Tests that need the network fail, so such tasks don't validate.
@@ -464,8 +509,9 @@ read-only filesystem, Docker's seccomp and AppArmor profiles, no Docker socket,
 memory, CPU and process limits, a disk limit per workspace
 ([#4](../../issues/4), a watchdog), a network allowlist per phase (registries
 only while installing, the model API only while the agent works, nothing while
-tests run; [#17](../../issues/17)), and a Colima VM that sees only
-`~/.cache/hindfix`. Next, most useful first (tracked as issues with the
+tests run; [#17](../../issues/17)), credential injection (the proxy holds the
+model API key and allows only the API's own endpoints; [#5](../../issues/5)),
+and a Colima VM that sees only `~/.cache/hindfix`. Next, most useful first (tracked as issues with the
 `security` label):
 
 | Step | What it closes | Size | Issue |
@@ -473,7 +519,6 @@ tests run; [#17](../../issues/17)), and a Colima VM that sees only
 | A dedicated Colima VM for hindfix (`colima start -p hindfix`) | A container escape landing in a VM that holds other projects' containers and images | small | [#1](../../issues/1) |
 | gVisor runtime (`runtime = "gvisor"`), on by default for untrusted agents | Linux kernel exploits: each container gets its own user-space kernel | medium | [#2](../../issues/2) |
 | User-namespace remapping in Docker | Root inside the container being root in the VM after an escape | small–medium | [#3](../../issues/3) |
-| The proxy holds the real API key and allows only the model API's endpoints | Agents reading their API key, or sending code out through the API with another key | large | [#5](../../issues/5) |
 
 ## Caveats
 

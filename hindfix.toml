@@ -79,6 +79,18 @@ timeout_s = 180
 #              while it works, e.g. ["api.openai.com"]. Default: [sandbox] agent_hosts.
 #   registries true: also the package registries ([sandbox] install_hosts) while
 #              it works. Default false (registries accept uploads too).
+#   inject     docker, network = "allowlist": env names whose real value only the
+#              proxy holds; the agent gets a placeholder, and the proxy swaps the
+#              real value in on requests to inject_hosts (Authorization: Bearer or
+#              x-api-key) and refuses any other key or endpoint. Default: the
+#              Anthropic credentials (ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN)
+#              that env passes through. [] = off: the agent gets the real value.
+#   inject_hosts      where to inject. Default ["api.anthropic.com"].
+#   inject_endpoints  the requests allowed there, "METHOD /path". Default: what
+#              Claude Code uses, POST /v1/messages, POST /v1/messages/count_tokens,
+#              GET /api/claude_code/policy_limits, GET /api/claude_code/settings;
+#              required for other hosts.
+#   Unknown keys in an [agents.<name>] table are an error.
 # If the agent prints JSON with total_cost_usd / num_turns / usage, hindfix records them.
 #
 # Example for another CLI agent:
@@ -86,10 +98,15 @@ timeout_s = 180
 # cmd = 'my-agent --task "$(cat "$HINDFIX_PROMPT_FILE")" --yes'
 # env = ["MY_AGENT_API_KEY"]
 # cutoff = "2026-03-01"
+# allow_hosts = ["api.example.com"]
+# inject = ["MY_AGENT_API_KEY"]
+# inject_hosts = ["api.example.com"]
+# inject_endpoints = ["POST /v1/chat/completions"]
 
 # Claude Code, headless. Docker backend: the login can't be reached in the
 # container; run `claude setup-token` once and export CLAUDE_CODE_OAUTH_TOKEN
-# (passed through below). Local backend (only with allow_unsafe_local /
+# (passed through below). On docker the agent only gets a placeholder: the
+# proxy holds the token and injects it (inject, default on for it). Local backend (only with allow_unsafe_local /
 # --unsafe-local): uses the subscription login on this machine (home = "host"). The CLI comes from Anthropic's signed apt repo.
 # Flags checked against claude 2.1.341 --help and code.claude.com docs:
 #   --safe-mode                 no CLAUDE.md, skills, plugins, hooks, MCP; auth still works
