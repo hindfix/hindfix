@@ -106,13 +106,18 @@ each patch and log, and the caveats.
 ### JavaScript: unjs/ufo
 
 10 valid tasks from [unjs/ufo](https://github.com/unjs/ufo) (TypeScript, vitest,
-pnpm). oracle 10/10, noop 0/10, and Claude Code (Sonnet) resolved **9/10** in
-Docker behind the network allowlist, at about 10 seconds and $0.03 a task. It
-was given the commit messages; a symptom-only rerun is still to do.
+pnpm), in Docker behind the network allowlist. oracle 10/10, noop 0/10.
 
-Test strength on ufo: 5 strong tasks, 4 weak, 1 unmeasured (its fix had no
-lines to vary). On the 5 strong tasks Claude fixed 4; 4 of its 9 passes are on
-weak tasks, so they're unverified.
+| Agent | Bug report it was given | Resolved | Strong tests only |
+| --- | --- | ---: | ---: |
+| claude (Sonnet) | symptom-only description (`describe`) | **10/10** | 5/5 |
+| claude (Sonnet) | the fix's commit message | 9/10 | 4/5 |
+
+The symptom-only run cost $0.25 for all ten, about 10 seconds a task. Unlike
+tomlkit, hiding the commit message didn't lower the score here: ufo's bugs are
+small and its reports describe them well. Test strength: 5 strong tasks, 4 weak,
+1 unmeasured (its fix had no lines to vary), so 4 of the 10 passes are
+unverified.
 
 ## How it works
 
