@@ -505,3 +505,181 @@ def test_shipped_config_sets_no_cutoff():
     cfg = load_config(Path(__file__).parent.parent / "hindfix.toml")
     assert "claude" in cfg.agents
     assert all(a.cutoff is None for a in cfg.agents.values())
+
+
+# ---------------------------------------------------------------- test strength
+# Fixture: t1 weak (5/10), t2 exactly at the 0.8 threshold (8/10), t3 unmeasured (error).
+# claude passed t1 only; oracle passed all three; noop passed none.
+
+
+def _set_strength(**by_task: dict | None) -> None:
+    for name, ts in by_task.items():
+        t = Task.load(runs_dir().parent / "tasks" / f"toy__{int(name[1:]):08d}.json")
+        t.test_strength = ts
+        t.save()
+
+
+def _ts(caught: int, total: int, **kw) -> dict:
+    return {"caught": caught, "total": total, "missed": [], "variants": [], **kw}
+
+
+@pytest.fixture
+def strength_state(state: Path) -> Path:
+    _set_strength(t1=_ts(5, 10), t2=_ts(8, 10), t3=_ts(0, 0, error="no variants"))
+    return state
+
+
+def test_classify_boundaries():
+    c = report.classify_strength
+    assert c(_ts(8, 10)) == "strong"  # exactly at the threshold
+    assert c(_ts(7, 10)) == "weak"
+    assert c(_ts(10, 10)) == "strong"
+    assert c(_ts(0, 5)) == "weak"
+    assert c(_ts(7, 10), 0.7) == "strong"  # 0.7 is exact, not 0.7000000000000001
+    assert c(_ts(3, 10), 0.3) == "strong"
+    assert c(_ts(0, 5), 0) == "strong"
+    assert c(_ts(4, 5), 1) == "weak" and c(_ts(5, 5), 1) == "strong"
+    assert c(None) == c({}) == "unmeasured"
+    assert c(_ts(0, 0)) == "unmeasured"
+    assert c(_ts(9, 10, error="boom")) == "unmeasured"
+
+
+def test_no_strength_report_unchanged(state: Path):
+    """No test_strength anywhere: no section, column or marker, whatever the threshold."""
+    plain = [_without_timestamp(p.read_text()) for p in report.write_report()]
+    other = [_without_timestamp(p.read_text()) for p in report.write_report(weak_below=0.3)]
+    assert plain == other
+    for text in plain:
+        assert "Test strength" not in text and "(unverified)" not in text and 'class="unv"' not in text
+        assert "--drop-weak" not in text
+    assert report.build_context(Path(".hindfix"))["strength_counts"] is None
+    # --drop-weak without any score drops nothing and says so; the tables are unchanged
+    md = report.write_report(drop_weak=True)[0].read_text()
+    assert "no task has a test-strength score" in md and "nothing was dropped: 3 tasks scored" in md
+    assert "Test strength" not in md and "(unverified)" not in md
+    assert _scoreboard_rows(md) == _scoreboard_rows(plain[0])
+
+
+def test_strength_counts_and_split_scores(strength_state: Path):
+    md = report.write_report()[0].read_text()
+    sec = _section(md, "Test strength")
+    assert "Tasks: 1 strong, 1 weak, 1 unmeasured." in sec
+    assert "at least 0.8" in sec
+    assert "equivalent mutant" in sec
+    ctx = report.build_context(Path(".hindfix"))
+    rows = {r.agent: r for r in ctx["strength_rows"]}
+    # claude: passed t1 (weak), errored on t2 (strong)
+    assert (rows["claude"].all_tasks, rows["claude"].strong_only) == ("1/2 (50%)", "0/1 (0%)")
+    assert rows["claude"].unverified == "1 of 1 passes"
+    assert (rows["oracle"].all_tasks, rows["oracle"].strong_only) == ("3/3 (100%)", "1/1 (100%)")
+    assert (rows["noop"].all_tasks, rows["noop"].strong_only) == ("0/3 (0%)", "0/1 (0%)")
+    assert "| claude | 1/2 (50%) | 0/1 (0%) | 1 of 1 passes |" in sec
+    # the threshold moves the classes
+    ctx = report.build_context(Path(".hindfix"), weak_below=0.5)
+    assert ctx["strength_counts"] == {"strong": 2, "weak": 0, "unmeasured": 1}
+    ctx = report.build_context(Path(".hindfix"), weak_below=0.9)
+    assert ctx["strength_counts"] == {"strong": 0, "weak": 2, "unmeasured": 1}
+
+
+def test_strength_column_and_unverified_markers(strength_state: Path):
+    md_path, html_path = report.write_report()
+    md, html = md_path.read_text(), html_path.read_text()
+    tasks_md = _section(md, "Tasks")
+    assert "| Task | Fix date | Test strength |" in tasks_md
+    rows = {re.search(r"toy__0000000\d", ln).group(): ln for ln in tasks_md.splitlines() if "`toy__" in ln}
+    assert "| 5/10 |" in rows["toy__00000001"]
+    assert "| 8/10 |" in rows["toy__00000002"]
+    assert "| – |" in rows["toy__00000003"]
+    # claude's pass on the weak t1 is marked; oracle's pass on it is not
+    cells = [c.strip() for c in rows["toy__00000001"].strip("|").split(" | ")]
+    heads = [c.strip() for c in tasks_md.strip().splitlines()[0].strip("|").split(" | ")]
+    assert "(unverified)" in cells[heads.index("claude")]
+    assert "(unverified)" not in cells[heads.index("oracle")]
+    assert md.count("(unverified)") == 1
+    # html: one visible marker, on the claude cell only
+    assert html.count('<span class="unv"') == 1
+    assert html.count('class="cellbox c-pass unverified"') == 1
+    assert "Test strength</th>" in html and ">5/10</span>" in html and ">–</span>" in html
+    _parse(html)
+
+
+def test_controls_never_unverified(strength_state: Path):
+    # oracle passes the weak task and is still not marked or counted
+    ctx = report.build_context(Path(".hindfix"))
+    marked = {(t.task_id, a) for t in ctx["tasks"] for a, c in zip(ctx["agents"], t.cells) if c.unverified}
+    assert marked == {("toy__00000001", "claude")}
+    rows = {r.agent: r for r in ctx["strength_rows"]}
+    assert rows["oracle"].unverified == rows["noop"].unverified == "–"
+    # still in the tables
+    assert "oracle" in ctx["agents"] and "noop" in ctx["agents"]
+
+
+def test_drop_weak(strength_state: Path):
+    md_path, html_path = report.write_report(drop_weak=True)
+    md = md_path.read_text()
+    note = ("Filter --drop-weak is on: 1 of 3 tasks dropped for weak tests (fewer than 0.8 of the broken "
+            "variants caught); 2 remain, including tasks without a strength score.")
+    assert f"**{note}**" in md and note in html_path.read_text()
+    assert "toy__00000001" not in md and "toy__00000002" in md and "toy__00000003" in md
+    rows = _scoreboard_rows(md)
+    assert rows["oracle"][1] == "2/2 (100%)"
+    assert rows["claude"][1] == "0/1 (0%)"
+    assert "Tasks: 1 strong, 0 weak, 1 unmeasured." in md
+    assert "(unverified)" not in md
+    _parse(html_path.read_text())
+
+
+def test_drop_weak_with_after_cutoff(strength_state: Path):
+    # the cutoff drops t1 (Jan 15); drop-weak then looks at t2 and t3 only: none weak
+    md_path, html_path = report.write_report(drop_weak=True, after_cutoff=True, config=_cfg(claude="2026-02-01"))
+    md, html = md_path.read_text(), html_path.read_text()
+    assert "Filter --after-cutoff is on: only fixes dated after 2026-02-01" in md
+    assert "Filter --drop-weak is on: 0 of 2 tasks dropped" in md
+    assert "Filter --after-cutoff is on" in html and "Filter --drop-weak is on" in html
+    assert "toy__00000001" not in md and "toy__00000002" in md
+    # make t2 weak: the cutoff leaves {t2, t3}, drop-weak then removes t2
+    _set_strength(t2=_ts(1, 10))
+    md = report.write_report(drop_weak=True, after_cutoff=True, config=_cfg(claude="2026-02-01"))[0].read_text()
+    assert "2 of 3 tasks remain" in md
+    assert "Filter --drop-weak is on: 1 of 2 tasks dropped" in md
+    assert "toy__00000002" not in md and "toy__00000003" in md
+    assert _scoreboard_rows(md)["oracle"][1] == "1/1 (100%)"
+
+
+def test_drop_weak_nothing_left(strength_state: Path):
+    _set_strength(t2=_ts(1, 10), t3=_ts(1, 10))
+    paths = report.write_report(drop_weak=True)
+    for p in paths:
+        text = p.read_text()
+        assert "No tasks left to score: all 3 tasks run have weak tests" in text
+        assert "No tasks left after dropping weak tests" in text
+        assert "3 of 3 tasks dropped" in text
+    assert "## Test strength" not in paths[0].read_text()
+    assert "<h2>Test strength</h2>" not in paths[1].read_text()
+    _parse(paths[1].read_text())
+
+
+def test_weak_below_validation(strength_state: Path):
+    from typer.testing import CliRunner
+    from hindfix.cli import app
+
+    for bad in ("1.5", "-0.1", "nan"):
+        res = CliRunner().invoke(app, ["report", "--weak-below", bad])
+        assert res.exit_code == 2, bad
+        assert "--weak-below" in res.output and "fraction from 0 to 1" in res.output
+    assert CliRunner().invoke(app, ["report", "--weak-below", "abc"]).exit_code == 2
+    with pytest.raises(ValueError, match="fraction from 0 to 1"):
+        report.build_context(Path(".hindfix"), weak_below=2)
+    res = CliRunner().invoke(app, ["report", "--weak-below", "0.5", "--drop-weak"])
+    assert res.exit_code == 0, res.output
+    assert "Tasks: 2 strong, 0 weak, 1 unmeasured." in Path(".hindfix/report.md").read_text()
+    for edge in ("0", "1"):
+        assert CliRunner().invoke(app, ["report", "--weak-below", edge]).exit_code == 0
+
+
+def test_strength_percentages_have_counts(strength_state: Path):
+    for p in report.write_report(drop_weak=True):
+        text = re.sub(r"<style>.*?</style>", "", p.read_text(), flags=re.S)
+        for m in re.finditer(r"\d+%", text):
+            before = text[max(0, m.start() - 12) : m.start()]
+            assert re.search(r"\d+/\d+ \($", before), f"bare percentage in {p.name}: {before!r}{m.group()}"

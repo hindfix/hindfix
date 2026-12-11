@@ -98,11 +98,21 @@ def report(
     after_cutoff: bool = typer.Option(
         False, "--after-cutoff",
         help="Score only tasks fixed after every compared agent's training cutoff ([agents.<name>] cutoff)."),
+    weak_below: float = typer.Option(
+        0.8, "--weak-below",
+        help="Tests that reject a smaller fraction (0 to 1) of the broken fix variants are weak."),
+    drop_weak: bool = typer.Option(
+        False, "--drop-weak", help="Score only tasks with strong or unmeasured tests (see `hindfix strength`)."),
 ) -> None:
     """Write report.md and report.html."""
     from . import report as report_mod
 
-    paths = report_mod.write_report(after_cutoff=after_cutoff, config=_load_config())
+    try:
+        report_mod.check_weak_below(weak_below)
+    except ValueError as e:
+        raise typer.BadParameter(str(e), param_hint="--weak-below") from None
+    paths = report_mod.write_report(after_cutoff=after_cutoff, config=_load_config(),
+                                    drop_weak=drop_weak, weak_below=weak_below)
     for p in paths:
         typer.echo(f"wrote {p}")
 
@@ -121,7 +131,7 @@ def all_(
     mine(repo, max_commits=max_commits, since=since, keyword_filter=keyword_filter)
     validate(limit=limit, sandbox=sandbox)
     run(agent=agent, limit=limit, task=None, hints=False, sandbox=sandbox)
-    report(after_cutoff=False)
+    report(after_cutoff=False, weak_below=0.8, drop_weak=False)
 
 
 if __name__ == "__main__":

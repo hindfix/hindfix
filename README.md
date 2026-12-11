@@ -64,7 +64,7 @@ hindfix mine <repo-path-or-url> [--since 2025-06-01] [--max-commits 500] [--no-k
 hindfix validate [--limit N] [--sandbox docker]      # stops once N tasks are valid
 hindfix strength [--limit N] [--task ID ...] [--max-variants 10] [--sandbox docker]   # optional
 hindfix run --agent NAME [--agent NAME ...] [--limit 10] [--task ID ...] [--hints] [--sandbox docker]
-hindfix report [--after-cutoff]
+hindfix report [--after-cutoff] [--weak-below 0.8] [--drop-weak]
 hindfix all <repo-path-or-url> --agent NAME [--limit 10] [--sandbox docker]
 ```
 
@@ -72,6 +72,8 @@ hindfix all <repo-path-or-url> --agent NAME [--limit 10] [--sandbox docker]
 | --- | --- |
 | `--since DATE` | keep only fixes newer than the model's training data |
 | `--after-cutoff` | score only fixes dated after every compared agent's `cutoff` (see [Agents](#agents)) |
+| `--weak-below F` | report: a task whose tests reject less than this fraction (0 to 1, default 0.8) of the broken fix variants is weak (see [Test strength](#test-strength-optional)) |
+| `--drop-weak` | report: score only tasks with strong or unmeasured tests, and say how many were dropped; combines with `--after-cutoff` |
 | `--task ID` | rerun specific tasks |
 | `--hints` | also tell the agent the hidden tests' names and the function signatures they call, never the test code; scored as a separate entry, e.g. `claude+hints` (Python repos only) |
 | `--sandbox` | choose `local` or `docker` for this command, overriding `hindfix.toml` |
@@ -92,6 +94,28 @@ The score is saved on the task, e.g. `"test_strength": {"caught": 9, "total": 10
 "missed": ["partial fix: hunk 2/3 (src/x.py:41) left out"], ...}`. A broken version that fails to
 install or crashes the test run counts as rejected, with the reason recorded.
 Tasks that already have a score are skipped unless you pass `--task` or `--redo`.
+
+**In the report.** Once any task in the report has a score, `hindfix report`
+adds a "Test strength" section and a strength column (e.g. `9/10`, or `–`
+when unmeasured) to the per-task table. Each task is:
+
+- **strong** if caught/total is at least `--weak-below` (default 0.8; exactly at it counts as strong),
+- **weak** if below it,
+- **unmeasured** if it has no score, no variants, or a recorded error.
+
+The section gives the task counts, each agent's score on all tasks next to its
+score on strong tasks only, and its "unverified passes": passes on weak tasks,
+which are also marked in the task table. oracle and noop are controls and are
+never marked. `--drop-weak` scores only strong and unmeasured tasks and
+notes in the header how many it dropped; with `--after-cutoff` the cutoff
+filter runs first and both notes appear. Without any scores, the report is
+unchanged.
+
+Read a weak label as a prompt to look, not as proof. A "missed" variant can be
+an equivalent mutant, a change that leaves the behaviour the same, which no
+test could reject. Strength is also measured only on the variants generated
+(at most `--max-variants`, picked from a fixed set of edits), so it is
+evidence about those wrong fixes, not about every wrong fix.
 
 ## Configuration
 

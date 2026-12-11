@@ -11,6 +11,7 @@ import statistics
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from fractions import Fraction
 from pathlib import Path
 
 import jinja2
@@ -99,6 +100,7 @@ class Cell:
     detail: str = ""  # e.g. "f2p 1/1 · p2p 3/3 · 12.3s"
     links: list[Link] = field(default_factory=list)
     mixed: bool = False  # repeated attempts disagreed (some passed, some didn't)
+    unverified: bool = False  # a pass on a task whose tests are weak
 
 
 @dataclass
@@ -107,6 +109,8 @@ class TaskRow:
     fix_date: str
     statement: str  # first line, for display
     cells: list[Cell]
+    strength: str = ""  # test strength, e.g. "9/10", or "–" (only filled when the report has a strength section)
+    strength_class: str = ""  # strong | weak | unmeasured
 
 
 @dataclass
@@ -141,6 +145,71 @@ class CutoffRow:
     after_n: int
     unknown: int  # tasks without a usable fix date: on neither side
     warn: bool  # most dated tasks predate the cutoff
+
+
+@dataclass
+class StrengthRow:
+    """One agent's score on all tasks vs on strong-test tasks only (latest result per task)."""
+
+    agent: str
+    all_tasks: str
+    strong_only: str
+    unverified: str  # passes on weak tasks, e.g. "2 of 5 passes"; "–" for oracle/noop
+    builtin: bool = False
+
+
+STRONG, WEAK, UNMEASURED = "strong", "weak", "unmeasured"
+DEFAULT_WEAK_BELOW = 0.8
+NO_STRENGTH = "–"
+
+
+def check_weak_below(value: float) -> float:
+    """A fraction from 0 to 1, or ValueError."""
+    if not (0 <= value <= 1):  # also false for nan
+        raise ValueError(f"must be a fraction from 0 to 1, such as 0.8 (got {value})")
+    return value
+
+
+def classify_strength(ts: dict | None, weak_below: float = DEFAULT_WEAK_BELOW) -> str:
+    """strong: caught/total >= weak_below; weak: below it; unmeasured: no score, total 0, or an error."""
+    if not ts or ts.get("error"):
+        return UNMEASURED
+    caught, total = ts.get("caught"), ts.get("total")
+    if not isinstance(caught, int) or not isinstance(total, int) or total <= 0:
+        return UNMEASURED
+    # exact arithmetic: 7/10 must count as exactly 0.7
+    return STRONG if Fraction(caught, total) >= Fraction(str(weak_below)) else WEAK
+
+
+def _strength_label(ts: dict | None, cls: str) -> str:
+    return NO_STRENGTH if cls == UNMEASURED else f"{ts['caught']}/{ts['total']}"
+
+
+def _strength_rows(agents: list[str], latest: dict, classes: dict[str, str]) -> list[StrengthRow]:
+    rows = []
+    for a in agents:
+        mine = [(classes.get(tid, UNMEASURED), r) for (tid, ag), (_, r) in latest.items() if ag == a]
+        passes = [c for c, r in mine if status_of(r) == "pass"]
+        builtin = a in BUILTIN_AGENTS
+        rows.append(StrengthRow(
+            agent=a,
+            all_tasks=_score([r for _, r in mine]),
+            strong_only=_score([r for c, r in mine if c == STRONG]),
+            unverified=NO_STRENGTH if builtin else f"{passes.count(WEAK)} of {len(passes)} passes",
+            builtin=builtin,
+        ))
+    return rows
+
+
+def _drop_weak_text(f: dict | None, weak_below: float) -> str:
+    if f is None:
+        return ""
+    if not f["measured"]:
+        return (f"Filter --drop-weak is on, but no task has a test-strength score (run `hindfix strength`), "
+                f"so nothing was dropped: {f['before']} tasks scored.")
+    return (f"Filter --drop-weak is on: {f['dropped']} of {f['before']} tasks dropped for weak tests "
+            f"(fewer than {weak_below:g} of the broken variants caught); {f['before'] - f['dropped']} remain, "
+            "including tasks without a strength score.")
 
 
 def fraction(n: int, d: int) -> str:
@@ -327,10 +396,14 @@ def _harness_check(rows: list[AgentRow]) -> dict | None:
     return {"ok": all(c[2] for c in checks), "checks": checks}
 
 
-def build_context(out_dir: Path, cutoffs: dict[str, str] | None = None, after_cutoff: bool = False) -> dict:
+def build_context(out_dir: Path, cutoffs: dict[str, str] | None = None, after_cutoff: bool = False,
+                  drop_weak: bool = False, weak_below: float = DEFAULT_WEAK_BELOW) -> dict:
     """cutoffs: agent name -> training cutoff "YYYY-MM-DD". after_cutoff: score
-    only tasks fixed after every compared agent's cutoff."""
+    only tasks fixed after every compared agent's cutoff. weak_below: tests that
+    catch a smaller share of broken variants are weak. drop_weak: score only
+    strong and unmeasured tasks (applied after after_cutoff)."""
     cutoffs = cutoffs or {}
+    check_weak_below(weak_below)
     try:
         meta: RepoMeta | None = RepoMeta.load()
     except (FileNotFoundError, TypeError, ValueError):
@@ -364,6 +437,16 @@ def build_context(out_dir: Path, cutoffs: dict[str, str] | None = None, after_cu
                 remaining=len(keep),
                 undated=sum(_fix_day(t.fix_date) is None for t in ran),
             )
+
+    # --drop-weak: leave out tasks whose tests are weak (after any cutoff filter)
+    classes = {t.task_id: classify_strength(t.test_strength, weak_below) for t in valid}
+    weak_filter = None
+    if drop_weak:
+        ran_ids = {tid for tid, _ in history}
+        weak_ids = {tid for tid in ran_ids if classes.get(tid) == WEAK}
+        weak_filter = {"before": len(ran_ids), "dropped": len(weak_ids),
+                       "measured": any(t.test_strength for t in valid if t.task_id in ran_ids)}
+        history = {k: v for k, v in history.items() if k[0] not in weak_ids}
 
     latest = {k: v[-1] for k, v in history.items()}
 
@@ -431,16 +514,37 @@ def build_context(out_dir: Path, cutoffs: dict[str, str] | None = None, after_cu
             cells.append(Cell(st, label, detail, _links(run_dir, r, out_dir), mixed))
         task_rows.append(TaskRow(t.task_id, _fix_date(t.fix_date), _first_line(t.statement), cells))
 
+    # test strength: only when some reported task has a score
+    strength_rows: list[StrengthRow] = []
+    strength_counts = None
+    if reported and (any(t.test_strength for t in reported) or (weak_filter and weak_filter["dropped"])):
+        counts = Counter(classes[t.task_id] for t in reported)
+        strength_counts = {STRONG: counts[STRONG], WEAK: counts[WEAK], UNMEASURED: counts[UNMEASURED]}
+        strength_rows = _strength_rows(agent_order, latest, classes)
+        for t, row in zip(reported, task_rows):
+            row.strength_class = classes[t.task_id]
+            row.strength = _strength_label(t.test_strength, row.strength_class)
+            for a, c in zip(agent_order, row.cells):
+                if c.status == "pass" and row.strength_class == WEAK and a not in BUILTIN_AGENTS:
+                    c.unverified = True
+
     cutoff_rows = _cutoff_rows(agent_order, latest, {t.task_id: t for t in valid}, cutoffs)
     empty_message = "No runs yet."
     if cutoff_filter and cutoff_filter["threshold"] and not cutoff_filter["remaining"]:
         empty_message = (f"No tasks left to score: none of the {cutoff_filter['tasks_before']} tasks run has a fix "
                          f"dated after {cutoff_filter['threshold']}, the latest training cutoff among the compared "
                          "agents. Run without --after-cutoff, or mine newer fixes.")
+    if weak_filter and not latest and weak_filter["dropped"]:
+        empty_message = (f"No tasks left to score: all {weak_filter['before']} tasks run have weak tests "
+                         f"(fewer than {weak_below:g} of the broken variants caught). Run without --drop-weak, "
+                         "or lower --weak-below.")
 
     fix_dates = sorted(_fix_date(t.fix_date) for t in reported if t.fix_date)
     return {
-        "headline": _headline(rows) if rows or empty_message == "No runs yet." else "No tasks after the training cutoff",
+        "headline": _headline(rows) if rows or empty_message == "No runs yet." else (
+            "No tasks left after dropping weak tests" if weak_filter and weak_filter["dropped"] and not (
+                cutoff_filter and cutoff_filter["threshold"] and not cutoff_filter["remaining"])
+            else "No tasks after the training cutoff"),
         "harness": _harness_check(rows),
         "fix_span": f"{fix_dates[0]} to {fix_dates[-1]}" if fix_dates else UNKNOWN,
         "fix_dates": (fix_dates[0], fix_dates[-1]) if fix_dates else None,
@@ -462,6 +566,10 @@ def build_context(out_dir: Path, cutoffs: dict[str, str] | None = None, after_cu
         "cutoff_rows": cutoff_rows,
         "cutoff_warnings": [_cutoff_warning(c) for c in cutoff_rows if c.warn],
         "cutoff_filter_text": _cutoff_filter_text(cutoff_filter),
+        "weak_filter_text": _drop_weak_text(weak_filter, weak_below),
+        "strength_counts": strength_counts,  # None: no task has a score, so no strength section or column
+        "strength_rows": strength_rows,
+        "weak_below": weak_below,
         "empty_message": empty_message,
         "caveats": _with_sandbox_caveat(CAVEATS, {r.sandbox for _, r in latest.values() if r.agent not in BUILTIN_AGENTS}),
     }
@@ -497,6 +605,24 @@ def _md_table(header: list[str], rows: list[list[str]], right: set[int] = frozen
     return out
 
 
+def _md_strength_section(ctx: dict) -> list[str]:
+    n = ctx["strength_counts"]
+    if n is None:
+        return []
+    L = ["## Test strength", "",
+         "How well each task's tests reject broken versions of the real fix (`hindfix strength`). "
+         f"Strong: caught/total of at least {ctx['weak_below']:g}; weak: below it; unmeasured: no score. "
+         "A missed variant can be an equivalent mutant (same behaviour), so weak is a prompt to look, "
+         "not proof. A pass on a weak task is marked unverified; oracle and noop are controls and never marked.", "",
+         f"Tasks: {n[STRONG]} strong, {n[WEAK]} weak, {n[UNMEASURED]} unmeasured.", ""]
+    L += _md_table(
+        ["Agent", "Resolved, all tasks", "Resolved, strong tasks only", "Unverified passes (weak tasks)"],
+        [[_md(r.agent), r.all_tasks, r.strong_only, r.unverified] for r in ctx["strength_rows"]],
+        right={1, 2, 3},
+    )
+    return L + [""]
+
+
 def render_markdown(ctx: dict) -> str:
     L: list[str] = [f"# hindfix report: {_md(ctx['repo'])}", "", f"**{_md(ctx['headline'])}**", ""]
     if ctx["harness"]:
@@ -505,6 +631,8 @@ def render_markdown(ctx: dict) -> str:
         L += [("Harness check passed: " if h["ok"] else "**Harness check FAILED, scores can't be trusted:** ") + parts, ""]
     if ctx["cutoff_filter_text"]:
         L += [f"**{_md(ctx['cutoff_filter_text'])}**", ""]
+    if ctx["weak_filter_text"]:
+        L += [f"**{_md(ctx['weak_filter_text'])}**", ""]
     for w in ctx["cutoff_warnings"]:
         L += [f"**Warning:** {_md(w)}", ""]
     L += [
@@ -555,20 +683,24 @@ def render_markdown(ctx: dict) -> str:
             )
             L.append("")
 
+        L += _md_strength_section(ctx)
+
         L += ["## Tasks", ""]
 
         def cell(c: Cell) -> str:
             if c.status == "none":
                 return NOT_RUN
-            s = f"**{c.label}** <sub>{_md(c.detail)}</sub>"
+            s = f"**{c.label}**" + (" (unverified)" if c.unverified else "") + f" <sub>{_md(c.detail)}</sub>"
             if c.links:
                 s += " " + " ".join(f"[{lk.label}]({lk.href})" for lk in c.links)
             return s
 
+        with_strength = ctx["strength_counts"] is not None
         L += _md_table(
-            ["Task", "Fix date", *[_md(a) for a in ctx["agents"]]],
+            ["Task", "Fix date", *(["Test strength"] if with_strength else []), *[_md(a) for a in ctx["agents"]]],
             [
-                [f"`{t.task_id}`<br><sub>{_md(t.statement)}</sub>", t.fix_date, *[cell(c) for c in t.cells]]
+                [f"`{t.task_id}`<br><sub>{_md(t.statement)}</sub>", t.fix_date,
+                 *([t.strength] if with_strength else []), *[cell(c) for c in t.cells]]
                 for t in ctx["tasks"]
             ],
         )
@@ -609,13 +741,15 @@ def render_html(ctx: dict) -> str:
 # ---------------------------------------------------------------- entry point
 
 
-def write_report(out_dir: Path | None = None, after_cutoff: bool = False, config: Config | None = None) -> list[Path]:
+def write_report(out_dir: Path | None = None, after_cutoff: bool = False, config: Config | None = None,
+                 drop_weak: bool = False, weak_below: float = DEFAULT_WEAK_BELOW) -> list[Path]:
     """config: agent cutoffs come from here; default: ./hindfix.toml."""
     out_dir = Path(out_dir) if out_dir is not None else state_dir()
     config = config or load_config()
     cutoffs = {name: a.cutoff for name, a in config.agents.items() if a.cutoff}
     out_dir.mkdir(parents=True, exist_ok=True)
-    ctx = build_context(out_dir, cutoffs=cutoffs, after_cutoff=after_cutoff)
+    ctx = build_context(out_dir, cutoffs=cutoffs, after_cutoff=after_cutoff,
+                        drop_weak=drop_weak, weak_below=weak_below)
     md = out_dir / "report.md"
     html = out_dir / "report.html"
     md.write_text(render_markdown(ctx))

@@ -68,6 +68,9 @@ tr.cal .agent { color: var(--muted); }
 .grid td.cellwrap { padding: 4px; min-width: 128px; }
 .cellbox { display: block; border-radius: 4px; padding: 7px 10px; }
 .cellbox.mixed { box-shadow: inset 4px 0 0 var(--timeout-fg); }
+.cellbox.unverified { outline: 2px dashed var(--timeout-fg); outline-offset: -2px; }
+.unv { font-size: 13px; font-weight: 650; color: var(--timeout-fg); }
+.strength.s-weak { color: var(--fail-fg); font-weight: 650; }
 .perrun { white-space: nowrap; }
 .c-pass { background: var(--pass-bg); } .c-fail { background: var(--fail-bg); }
 .c-timeout { background: var(--timeout-bg); } .c-error { background: var(--error-bg); }
@@ -133,6 +136,9 @@ h3 { margin: 0 0 12px; font-size: 17px; }
     {% endif %}
     {% if cutoff_filter_text %}
     <p class="check"><b>{{ cutoff_filter_text }}</b></p>
+    {% endif %}
+    {% if weak_filter_text %}
+    <p class="check"><b>{{ weak_filter_text }}</b></p>
     {% endif %}
     {% for w in cutoff_warnings %}
     <p class="check"><span class="bad">Warning: {{ w }}</span></p>
@@ -204,6 +210,35 @@ h3 { margin: 0 0 12px; font-size: 17px; }
 </section>
 {% endif %}
 
+{% if strength_counts is not none %}
+<section class="band">
+  <div class="inner">
+    <h2>Test strength</h2>
+    <p class="lede">How well each task's tests reject broken versions of the real fix (<code>hindfix strength</code>). Strong: caught/total of at least {{ "%g"|format(weak_below) }}; weak: below it; unmeasured: no score. A missed variant can be an equivalent mutant (same behaviour), so weak is a prompt to look, not proof. A pass on a weak task is marked unverified; oracle and noop are controls and never marked.</p>
+    <p class="lede"><b>{{ strength_counts.strong }}</b> strong, <b>{{ strength_counts.weak }}</b> weak, <b>{{ strength_counts.unmeasured }}</b> unmeasured tasks.</p>
+    {% if strength_rows %}
+    <div class="scroll">
+    <table class="strengths">
+      <thead><tr>
+        <th>Agent</th><th class="num">Resolved, all tasks</th><th class="num">Resolved, strong tasks only</th><th class="num">Unverified passes (weak tasks)</th>
+      </tr></thead>
+      <tbody>
+      {% for r in strength_rows %}
+        <tr class="{% if r.builtin %}cal{% endif %}">
+          <td class="agent">{{ r.agent }}{% if r.builtin %}<span class="tag">calibration</span>{% endif %}</td>
+          <td class="num">{{ r.all_tasks }}</td>
+          <td class="num score">{{ r.strong_only }}</td>
+          <td class="num">{{ r.unverified }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    {% endif %}
+  </div>
+</section>
+{% endif %}
+
 {% if tasks %}
 <section class="band">
   <div class="inner">
@@ -213,7 +248,7 @@ h3 { margin: 0 0 12px; font-size: 17px; }
     <table class="tasks grid" style="--n: {{ agents|length }}">
       <colgroup><col class="c-task"><col class="c-date">{% for a in agents %}<col class="c-agent">{% endfor %}</colgroup>
       <thead><tr>
-        <th>Task</th><th class="num datecol">Fix date</th>
+        <th>Task</th><th class="num datecol">Fix date</th>{% if strength_counts is not none %}<th class="num" title="broken variants of the fix that the tests reject">Test strength</th>{% endif %}
         {% for a in agents %}<th>{{ a }}</th>{% endfor %}
       </tr></thead>
       <tbody>
@@ -221,12 +256,15 @@ h3 { margin: 0 0 12px; font-size: 17px; }
         <tr>
           <td class="task"><span class="mono">{% set parts = t.task_id.split("__") %}{{ parts[0] }}{% if parts|length > 1 %}__<wbr>{{ parts[1:]|join("__") }}{% endif %}</span><span class="stmt" title="{{ t.statement }}">{{ t.statement }}</span></td>
           <td class="num datecol">{{ t.fix_date }}</td>
+          {% if strength_counts is not none %}
+          <td class="num"><span class="strength s-{{ t.strength_class }}" title="{{ t.strength_class }}">{{ t.strength }}</span></td>
+          {% endif %}
           {% for c in t.cells %}
           {% if c.status == "none" %}
           <td class="cellwrap"><span class="none" title="not run">{{ c.label }}</span></td>
           {% else %}
-          <td class="cellwrap"><span class="cellbox c-{{ c.status }}{% if c.mixed %} mixed{% endif %}"{% if c.mixed %} title="attempts disagreed"{% endif %}>
-            <span class="badge s-{{ c.status }}" title="{{ c.detail }}">{{ c.label }}</span>
+          <td class="cellwrap"><span class="cellbox c-{{ c.status }}{% if c.mixed %} mixed{% endif %}{% if c.unverified %} unverified{% endif %}"{% if c.mixed %} title="attempts disagreed"{% endif %}>
+            <span class="badge s-{{ c.status }}" title="{{ c.detail }}">{{ c.label }}</span>{% if c.unverified %} <span class="unv" title="the task's tests are weak: they let broken versions of the fix through">unverified</span>{% endif %}
             <span class="detail">{{ c.detail }}</span>
             {% if c.links %}<span class="links">{% for lk in c.links %}<a href="{{ lk.href }}">{{ lk.label }}</a>{% endfor %}</span>{% endif %}
           </span></td>
