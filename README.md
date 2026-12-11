@@ -1,18 +1,62 @@
-# hindfix
+<p align="center">
+  <img src="docs/logo.svg" width="72" height="72" alt="">
+</p>
 
-**Turn any Git repo's own history into a benchmark for coding agents.**
+<h1 align="center">hindfix</h1>
 
-hindfix finds past bug fixes in a repository, winds the code back to just before
-each one, asks an agent to make the fix from the commit message, and scores the
-result with the tests the real fix added. Your repo, your bugs, your agent: no
-public benchmark the model may have memorised.
+<p align="center">
+  <b>Your bugs are the benchmark.</b><br>
+  Turn a repo's own bug-fix history into a test for coding agents, graded by your own tests.
+</p>
+
+<p align="center">
+  <img alt="status: alpha" src="https://img.shields.io/badge/status-alpha-D7FF3A?labelColor=111111">
+  <img alt="python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-111111">
+  <img alt="Python and JavaScript repos" src="https://img.shields.io/badge/repos-Python%20%7C%20JavaScript-111111">
+  <img alt="license FSL-1.1-ALv2" src="https://img.shields.io/badge/license-FSL--1.1--ALv2-111111">
+</p>
+
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#results">Results</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#why-you-can-trust-the-score">Why trust it</a> ·
+  <a href="#commands">Commands</a> ·
+  <a href="#isolation">Isolation</a> ·
+  <a href="#roadmap-team-dashboard">Roadmap</a>
+</p>
+
+---
+
+Public leaderboards test every model on the same public puzzles, which models
+may have memorised and which look nothing like your code. hindfix asks a more
+useful question: **which agent fixes *your* bugs, and at what cost?**
+
+It finds past bug fixes in your repository, winds the code back to just before
+each one, hands an agent the bug report, and scores the agent's change with the
+test your team wrote for that fix. Pass or fail, no rubric, no AI judge.
+
+## Quick start
+
+Needs Python 3.11+, git, and Docker (on a Mac without Docker Desktop:
+`brew install colima docker && colima start`).
 
 ```sh
-hindfix all https://github.com/you/project.git --agent claude --agent oracle --agent noop
+git clone https://github.com/dotcomaki/hindfix.git && cd hindfix
+python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
+source .venv/bin/activate
+
+# in the repo you want to benchmark (or pass a URL)
+hindfix all . --agent claude --agent oracle --agent noop
 open .hindfix/report.html
 ```
 
-## Example
+`oracle` and `noop` are built-in controls: they must score 100% and 0%, or the
+run is flagged as untrustworthy.
+
+## Results
+
+### Python: tomlkit
 
 Claude Code (Sonnet) on [tomlkit](https://github.com/python-poetry/tomlkit),
 30 bug fixes from its history, run twice in Docker:
@@ -36,10 +80,22 @@ measured. The report marks passes on weak tasks as unverified (see
 [Test strength](#test-strength-optional)). A rerun with symptom-only task
 descriptions is in progress.
 
+### JavaScript: unjs/ufo
+
+10 valid tasks from [unjs/ufo](https://github.com/unjs/ufo) (TypeScript, vitest,
+pnpm). oracle 10/10, noop 0/10, and Claude Code (Sonnet) resolved **9/10** in
+Docker behind the network allowlist, at about 10 seconds and $0.03 a task.
+
 ## How it works
 
-```
-mine  →  validate  →  run  →  report
+```mermaid
+flowchart LR
+  M[mine<br/>past fixes with tests] --> V[validate<br/>test fails before, passes after]
+  V --> D[describe<br/>symptom-only bug report]
+  D --> R[run<br/>agent fixes the bug in a sandbox]
+  R --> S[report<br/>scores, patches, logs]
+  V -.-> T[strength<br/>how strong is each test?]
+  T -.-> S
 ```
 
 | Stage | What it does |
@@ -54,16 +110,17 @@ Each stage reads and writes JSON under `./.hindfix/` (or `$HINDFIX_STATE_DIR`), 
 on its own. A task counts as resolved when every test the fix made pass now
 passes and no test that passed before breaks.
 
-## Install
+## Why you can trust the score
 
-Needs Python 3.11+, git, and Docker for the isolated backend.
-
-```sh
-git clone https://github.com/dotcomaki/hindfix.git && cd hindfix
-python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
-```
-
-On a Mac without Docker Desktop: `brew install colima docker && colima start`.
+| Check | What it guards against |
+| --- | --- |
+| **Controls on every run**: `oracle` applies the real fix (must be 100%), `noop` changes nothing (must be 0%) | A broken environment, test runner or scorer |
+| **Fair questions only**: a test must fail before the fix and pass after, twice; flaky tests are dropped | Tasks with no real, checkable answer |
+| **No way to the answer**: one fresh commit with no history; the grading tests are hidden until scoring; test edits are dropped | Looking up or rigging the fix |
+| **Symptom-only descriptions** (`describe`) | Commit messages and issues that give the fix away |
+| **Training-cutoff split** (`cutoff`, `--after-cutoff`) | Scores inflated by memorised public fixes |
+| **Test strength** (`strength`) | Narrow tests that let a wrong fix pass; such passes are marked unverified |
+| **Sandbox**: container, network allowlist, memory, CPU and disk limits | An agent reaching your machine or the open internet |
 
 ## Commands
 
@@ -132,7 +189,7 @@ timeout_s = 180
 
 The default runs Claude Code headless with your existing login and no tools.
 
-### Test strength (optional)
+## Test strength (optional)
 
 A task's tests can be too narrow, so that a wrong or half-done fix still
 passes them. `hindfix strength` checks this for valid tasks, with no model
