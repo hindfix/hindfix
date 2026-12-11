@@ -180,12 +180,14 @@ class Task:
     fix_date: str  # ISO 8601 committer date of the fix commit
     statement: str  # the fix commit's message, kept as mined
     # Where the text agents see comes from (set by `hindfix describe`):
-    # "commit" (the commit message), "issue" (the linked GitHub issue) or
-    # "rewrite" (an AI rewrite of the commit as a symptoms-only bug report).
+    # "commit" (the commit message), "issue+rewrite" (the linked GitHub issue,
+    # rewritten as a symptoms-only report), "rewrite" (the commit rewritten that
+    # way) or "issue" (raw issue text, only with `describe --no-rewrite`).
     statement_source: str = "commit"
     prompt_statement: str | None = None  # what the agent sees; None = the cleaned commit message
     statement_ref: str | None = None  # e.g. "owner/repo#123" for an issue
     commit_hint: str | None = None  # how much the commit message gives the fix away: none | some | solution
+    issue_hint: str | None = None  # the same rating for the linked issue's text
     gold_patch: str = ""
     test_files: list[str] = field(default_factory=list)
     fail_to_pass: list[str] = field(default_factory=list)
@@ -219,10 +221,23 @@ class Task:
 TRAILER_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]*: .+$")
 
 
+SQUASH_SEPARATOR_RE = re.compile(r"^-{3,}$")
+
+
 def clean_statement(statement: str) -> str:
     """The statement as shown to agents: the commit message without its
     trailing git trailer block (Claude-Session:, Co-Authored-By:,
-    Signed-off-by:, ...). Trailers are metadata, and can carry private links."""
+    Signed-off-by:, ...) and without GitHub's squash-merge separator line
+    ("---------") left at the end. Trailers are metadata, and can carry
+    private links."""
+    text = _strip_trailers(statement)
+    lines = text.splitlines()
+    if len(lines) > 1 and SQUASH_SEPARATOR_RE.match(lines[-1].strip()):
+        text = _strip_trailers("\n".join(lines[:-1]))
+    return text
+
+
+def _strip_trailers(statement: str) -> str:
     lines = statement.strip().splitlines()
     end = len(lines)
     while end > 1 and TRAILER_RE.match(lines[end - 1].strip()):

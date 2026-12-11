@@ -39,7 +39,7 @@ mine  →  validate  →  run  →  report
 | --- | --- |
 | **mine** | Walks the default branch, newest first. A commit becomes a candidate when it changes tests and at most 5 source files (200 lines), and its message mentions a fix. |
 | **validate** | Runs the tests twice on the fix and twice on the commit before it. Keeps the task only if a test fails before and passes after; flaky tests are dropped. |
-| **describe** (optional) | Replaces the commit message the agent would see with a bug report: the GitHub issue the fix links, else an AI rewrite that describes only the symptom. See [Task descriptions](#task-descriptions). |
+| **describe** (optional) | Replaces the commit message the agent would see with an AI-written bug report that describes only the symptom, based on the GitHub issue the fix links when there is one. See [Task descriptions](#task-descriptions). |
 | **run** | Gives each agent a fresh copy of the code before the fix, with no history to look up the answer, then scores its changes in a clean copy with the real fix's tests. |
 | **report** | Writes `report.md` and a self-contained `report.html`. |
 
@@ -87,27 +87,33 @@ which makes a task easier than a real bug. `hindfix describe` gives each valid
 task a description of the symptom instead. It is a separate step because it
 uses the network and an AI model; mining and validation stay free and offline.
 
+Every description is written by an AI rewrite, from the linked GitHub issue
+when there is one, so the agent never sees text that names the cause:
+
 | Source | Where the text comes from | Honest limits |
 | --- | --- | --- |
-| `issue` | The GitHub issue the commit links: `Fixes #N`, `Closes #N`, `Resolves #N`, or `(#N)` when #N is a pull request whose body links an issue. Title and body only, no comments; patch blocks removed; capped at 4000 characters. | Written before the fix, but reporters sometimes guess the cause or suggest a fix. |
-| `rewrite` | No usable issue: the `[describe]` command rewrites the commit message, given the fix's diff and failing test names, as a short user-side report with no cause, file names or fix. | An AI rewrite can be imperfect: it can leave a hint in, or describe the symptom less precisely than a person would. |
-| `commit` | Nothing usable, or the rewrite failed: the commit message, as before. | Often describes the fix. |
+| `issue+rewrite` | The GitHub issue the commit links: `Fixes #N`, `Closes #N`, `Resolves #N`, or `(#N)` when #N is a pull request whose body links an issue (title and body only, no comments; patch blocks removed; capped at 4000 characters). The `[describe]` command rewrites it, also given the commit message, the fix's diff and the failing test names: it keeps the reproduction, actual vs expected behaviour and versions, and drops any cause, internal file or function names, patches and fix suggestions. | An AI rewrite can be imperfect: it can leave a hint in, or lose a detail of the symptom. |
+| `rewrite` | No usable issue: the same command rewrites the commit message as a short user-side report with no cause, file names or fix. | As above, and the symptom is reconstructed rather than reported by a user. |
+| `issue` | Only with `describe --no-rewrite`: the raw issue text. | **Can leak the fix.** Reporters often diagnose the bug: on tomlkit, issue #725 gives the exact one-line fix and #731 has a "Cause" section naming the internal functions. |
+| `commit` | No issue and no rewrite, or the rewrite failed: the commit message, as before. A failed rewrite never falls back to raw issue text. | Often describes the fix. |
 
 Issues are read through `gh api` when the GitHub CLI is logged in, otherwise
 anonymously (60 requests an hour; on a rate limit `describe` stops asking and
 falls back). Only repos whose `origin` is on GitHub are looked up. The rewrite
-also rates how much the original commit message gives the fix away
-(`commit_hint`: `none`, `some` or `solution`).
+also rates how much the original commit message (`commit_hint`) and the issue
+(`issue_hint`) give the fix away: `none`, `some` or `solution`.
 
 The task file keeps the original `statement`, and adds `prompt_statement` (what
 the agent sees), `statement_source`, `statement_ref` (the issue, e.g.
-`owner/repo#123`) and `commit_hint`. Tasks that already have a description are
-skipped unless `--force`; a failed attempt never erases one. When the scored
-tasks use more than one source, the report splits each agent's score by source.
+`owner/repo#123`), `commit_hint` and `issue_hint`. Tasks that already have a
+description are skipped unless `--force`; a failed attempt never erases one.
+When the scored tasks use more than one source, the report splits each agent's
+score by source.
 
 The rewrite command is set in `hindfix.toml`. It runs on your machine, in an
 empty temporary folder, reads the prompt on stdin, and must print a JSON object
-`{"report": "...", "commit_hint": "none|some|solution"}`:
+`{"report": "...", "commit_hint": "none|some|solution", "issue_hint": "none|some|solution"}`
+(`issue_hint` only when an issue was given):
 
 ```toml
 [describe]
@@ -315,7 +321,7 @@ only `~/.cache/hindfix`. Next, most useful first (tracked as issues with the
 ## Caveats
 
 - Commit messages can describe the fix, so a task's statement may give it away;
-  `hindfix describe` replaces them with issue text or an AI rewrite where it can.
+  `hindfix describe` replaces them with a symptoms-only AI rewrite of the linked issue or the commit.
 - Public repositories may be in a model's training data. Fix dates are shown;
   use `--since`, or set each agent's `cutoff` and use `report --after-cutoff`.
 - Costs reported on a subscription login are estimates, not charges.

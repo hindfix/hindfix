@@ -227,13 +227,19 @@ def _cutoff_rows(agents: list[str], latest: dict, tasks: dict[str, Task], cutoff
 
 
 # Where a task's description comes from (Task.statement_source, set by `describe`)
-SOURCE_LABELS = {"issue": "linked issue", "rewrite": "AI rewrite", "commit": "commit message"}
+SOURCE_LABELS = {
+    "issue+rewrite": "rewritten issue",
+    "rewrite": "rewritten commit",
+    "issue": "raw issue",
+    "commit": "commit message",
+}
 
 
 SOURCES_LEDE = (
-    "Each agent's score split by where the task description came from: the GitHub issue the fix links "
-    "(written before the fix, but may still hint at it), an AI rewrite of the commit message as a "
-    "symptoms-only report (can be imperfect), or the commit message itself (often describes the fix). "
+    "Each agent's score split by where the task description came from: the GitHub issue the fix links, "
+    "rewritten by an AI to keep only the symptom; the commit message rewritten the same way when there is "
+    "no issue (rewrites can be imperfect); the raw issue text (`describe --no-rewrite`; reporters often "
+    "name the cause or the fix); or the commit message itself (often describes the fix). "
     "Set by `hindfix describe`; the built-in agents are left out."
 )
 
@@ -276,8 +282,8 @@ def _with_statement_caveat(caveats: list, tasks: list[Task]) -> list:
     if not tasks or counts["commit"] == len(tasks):
         return caveats
     parts = ", ".join(f"{counts[s]} {SOURCE_LABELS[s]}" for s in SOURCE_LABELS if counts[s])
-    text = (f"Task descriptions shown to agents: {parts}. Commit messages can describe the fix itself; "
-            "issue text can still hint at it, and AI rewrites can be imperfect.")
+    text = (f"Task descriptions shown to agents: {parts}. Commit messages and raw issue text can describe "
+            "the fix itself; AI rewrites remove that but can be imperfect.")
     return [(title, text if title == "Statement leakage" else body) for title, body in caveats]
 
 

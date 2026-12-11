@@ -61,10 +61,14 @@ def describe(
     limit: Optional[int] = typer.Option(None, help="Only the first N valid tasks (newest first, as `run` picks them)."),
     task: Optional[List[str]] = typer.Option(None, "--task", help="Only these task ids (repeatable); overrides --limit."),
     no_issues: bool = typer.Option(False, "--no-issues", help="Don't look up linked GitHub issues."),
-    no_rewrite: bool = typer.Option(False, "--no-rewrite", help="Don't run the AI rewrite (the describe cmd in hindfix.toml)."),
+    no_rewrite: bool = typer.Option(
+        False, "--no-rewrite",
+        help="Don't run the AI rewrite (the describe cmd in hindfix.toml): use raw issue text where there is an "
+             "issue, else keep the commit message. Raw issue text can leak the fix: reporters often name the "
+             "cause or the exact change."),
     force: bool = typer.Option(False, "--force", help="Redo tasks that already have a description."),
 ) -> None:
-    """Replace commit messages with symptom-only bug reports: the linked issue, else an AI rewrite."""
+    """Replace commit messages with symptom-only bug reports, rewritten by an AI from the linked issue or the commit."""
     from . import describe as describe_mod
 
     if no_issues and no_rewrite:
@@ -76,8 +80,10 @@ def describe(
     except ValueError as e:
         typer.echo(str(e), err=True)
         raise typer.Exit(2)
-    counts = {k: sum(o.action == k for o in outcomes) for k in ("issue", "rewrite", "commit", "skipped")}
-    typer.echo(f"described {len(outcomes)} tasks: {counts['issue']} from issues, {counts['rewrite']} rewritten, "
+    counts = {k: sum(o.action == k for o in outcomes)
+              for k in ("issue+rewrite", "rewrite", "issue", "commit", "skipped")}
+    typer.echo(f"described {len(outcomes)} tasks: {counts['issue+rewrite']} rewritten from issues, "
+               f"{counts['rewrite']} rewritten from commits, {counts['issue']} raw issue text, "
                f"{counts['commit']} keep the commit message, {counts['skipped']} already done")
 
 

@@ -21,6 +21,7 @@ from hindfix.models import (
     RepoMeta,
     Result,
     Task,
+    clean_statement,
     load_config,
     load_tasks,
 )
@@ -121,19 +122,50 @@ def test_issue_text_strips_patches_and_caps():
 # ---------------------------------------------------------------- describe_tasks
 
 
-def test_issue_found(repo_state, monkeypatch, tmp_path):
+ISSUE_GOOD = json.dumps({"report": "Writing a string with ESC gives a document TOML 1.0 parsers reject.",
+                         "commit_hint": "solution", "issue_hint": "some"})
+ISSUE_7 = {7: {"title": "Output rejected by TOML 1.0 parsers",
+               "body": "Writing a string with ESC gives invalid TOML. The cause is _escape() in w.py."}}
+
+
+def test_issue_found_is_rewritten(repo_state, monkeypatch, tmp_path):
     _task(1, statement="Escape ESC properly\n\nFixes #7").save()
-    calls = _fake_github(monkeypatch, {7: {"title": "Output rejected by TOML 1.0 parsers",
-                                           "body": "Writing a string with ESC gives invalid TOML."}})
-    cfg = _rewriter(tmp_path, "should not run", exit_code=3)
-    (o,) = describe.describe_tasks(config=cfg, log=_quiet)
-    assert (o.action, o.detail) == ("issue", "issue #7")
+    calls = _fake_github(monkeypatch, ISSUE_7)
+    (o,) = describe.describe_tasks(config=_rewriter(tmp_path, ISSUE_GOOD), log=_quiet)
+    assert o.action == "issue+rewrite" and o.detail.startswith("issue #7 rewritten")
     (t,) = load_tasks()
-    assert t.statement_source == "issue" and t.statement_ref == "acme/widget#7" and t.commit_hint is None
-    assert t.prompt_statement == "Output rejected by TOML 1.0 parsers\n\nWriting a string with ESC gives invalid TOML."
+    assert (t.statement_source, t.statement_ref, t.commit_hint, t.issue_hint) == \
+        ("issue+rewrite", "acme/widget#7", "solution", "some")
+    assert t.prompt_statement == "Writing a string with ESC gives a document TOML 1.0 parsers reject."
     assert t.statement == "Escape ESC properly\n\nFixes #7"  # original kept
     assert calls == [7]
-    assert not (tmp_path / "prompt.txt").exists()  # no rewrite
+    prompt = (tmp_path / "prompt.txt").read_text()
+    # the rewriter gets the issue next to the commit, diff and tests, and is told what to keep and drop
+    assert "=== issue\nOutput rejected by TOML 1.0 parsers" in prompt and "_escape() in w.py" in prompt
+    assert "Escape ESC properly" in prompt and "+y" in prompt and "tests/test_w.py::test_esc" in prompt
+    assert "keep its reproduction" in prompt and "Drop everything in it about the" in prompt and '"issue_hint"' in prompt
+
+
+def test_issue_rewrite_failure_never_uses_raw_issue(repo_state, monkeypatch, tmp_path):
+    _task(1, statement="Escape ESC properly\n\nFixes #7").save()
+    _fake_github(monkeypatch, ISSUE_7)
+    logs: list[str] = []
+    (o,) = describe.describe_tasks(config=_rewriter(tmp_path, "garbage"), log=logs.append)
+    assert o.action == "commit" and "rewrite of issue #7 failed" in o.detail
+    assert any(m.startswith("warning:") and "issue #7" in m for m in logs)
+    (t,) = load_tasks()
+    assert t.statement_source == "commit" and t.prompt_statement is None and t.statement_ref is None
+
+
+def test_no_rewrite_uses_raw_issue(repo_state, monkeypatch, tmp_path):
+    _task(1, statement="Escape ESC properly\n\nFixes #7").save()
+    _fake_github(monkeypatch, ISSUE_7)
+    (o,) = describe.describe_tasks(rewrite=False, config=_rewriter(tmp_path, "unused", 3), log=_quiet)
+    assert (o.action, o.detail) == ("issue", "issue #7")
+    (t,) = load_tasks()
+    assert (t.statement_source, t.statement_ref, t.commit_hint, t.issue_hint) == ("issue", "acme/widget#7", None, None)
+    assert t.prompt_statement == "Output rejected by TOML 1.0 parsers\n\n" + ISSUE_7[7]["body"]
+    assert not (tmp_path / "prompt.txt").exists()  # no rewrite ran
 
 
 def test_pr_linking_an_issue(repo_state, monkeypatch, tmp_path):
@@ -142,11 +174,13 @@ def test_pr_linking_an_issue(repo_state, monkeypatch, tmp_path):
         41: {"title": "Write ESC as u001b", "body": "This changes the encoder. Closes #40", "pull_request": {}},
         40: {"title": "ESC in strings produces invalid TOML", "body": "tomllib refuses to parse the output."},
     })
-    (o,) = describe.describe_tasks(config=_rewriter(tmp_path, "unused", 3), log=_quiet)
-    assert (o.action, o.detail) == ("issue", "issue #40 via PR #41")
+    (o,) = describe.describe_tasks(config=_rewriter(tmp_path, ISSUE_GOOD), log=_quiet)
+    assert o.action == "issue+rewrite" and o.detail.startswith("issue #40 via PR #41 rewritten")
     (t,) = load_tasks()
-    assert t.prompt_statement.startswith("ESC in strings produces invalid TOML")
-    assert "encoder" not in t.prompt_statement  # the PR body is never used
+    assert t.statement_ref == "acme/widget#40"
+    prompt = (tmp_path / "prompt.txt").read_text()
+    assert "ESC in strings produces invalid TOML" in prompt
+    assert "encoder" not in prompt  # the PR body is never used
     assert calls == [41, 40]
 
 
@@ -247,11 +281,12 @@ def test_skip_force_limit_and_flags(repo_state, monkeypatch, tmp_path):
 
 
 def test_parse_rewrite_variants():
-    assert describe.parse_rewrite(GOOD)[1] == "solution"
-    assert describe.parse_rewrite('{"report": "r", "commit_hint": "SOME "}') == ("r", "some")
-    assert describe.parse_rewrite('{"report": "r", "commit_hint": "lots"}') == ("r", None)
-    envelope = json.dumps({"type": "result", "result": f"```json\n{GOOD}\n```"})
-    assert describe.parse_rewrite(envelope)[1] == "solution"
+    assert describe.parse_rewrite(GOOD).commit_hint == "solution"
+    assert describe.parse_rewrite('{"report": "r", "commit_hint": "SOME "}') == describe.Rewrite("r", "some")
+    assert describe.parse_rewrite('{"report": "r", "commit_hint": "lots", "issue_hint": "none"}') == \
+        describe.Rewrite("r", None, "none")
+    envelope = json.dumps({"type": "result", "result": f"```json\n{ISSUE_GOOD}\n```"})
+    assert describe.parse_rewrite(envelope).issue_hint == "some"
     with pytest.raises(ValueError):
         describe.parse_rewrite('{"report": "  "}')
 
@@ -268,6 +303,18 @@ def test_render_prompt_uses_prompt_statement():
     assert "Output with ESC is rejected" in p and "1.1-only" not in p
 
 
+def test_clean_statement_drops_squash_separator():
+    squash = ("Fix invalid TOML (#732)\n\n* Fix invalid TOML\n\nDetails here.\n\n"
+              "Co-Authored-By: A <a@example.com>\n\n* Add PR number to changelog entry\n\n"
+              "Co-Authored-By: A <a@example.com>\n\n---------\n\nCo-authored-by: B <b@example.com>")
+    assert clean_statement(squash) == ("Fix invalid TOML (#732)\n\n* Fix invalid TOML\n\nDetails here.\n\n"
+                                       "Co-Authored-By: A <a@example.com>\n\n* Add PR number to changelog entry")
+    assert clean_statement("Reject non-ASCII digits (#728)\n\nFixes #727\n\n---------") == \
+        "Reject non-ASCII digits (#728)\n\nFixes #727"
+    assert clean_statement("fix: a --- b\n\nbody\n----\nmore") == "fix: a --- b\n\nbody\n----\nmore"  # not trailing
+    assert clean_statement("---") == "---"
+
+
 def test_old_task_files_load(tmp_path: Path):
     old = {"task_id": "x__1", "repo": "x", "base_commit": "a", "fix_commit": "b", "fix_date": "2025-01-01",
            "statement": "fix it", "statement_source": "commit", "gold_patch": "", "test_files": [],
@@ -275,7 +322,8 @@ def test_old_task_files_load(tmp_path: Path):
     p = tmp_path / "x__1.json"
     p.write_text(json.dumps(old))
     t = Task.load(p)
-    assert (t.prompt_statement, t.statement_ref, t.commit_hint, t.statement_source) == (None, None, None, "commit")
+    assert (t.prompt_statement, t.statement_ref, t.commit_hint, t.issue_hint, t.statement_source) == \
+        (None, None, None, None, "commit")
     del old["statement_source"]
     p.write_text(json.dumps(old))
     assert Task.load(p).statement_source == "commit"
@@ -308,7 +356,7 @@ def test_report_split_by_source(tmp_path: Path, monkeypatch):
     before = [_without_timestamp(p.read_text()) for p in report.write_report()]
     tasks = {t.task_id: t for t in load_tasks()}
     t1, t2, t3 = (tasks[f"toy__0000000{n}"] for n in (1, 2, 3))
-    t1.prompt_statement, t1.statement_source = "From the issue", "issue"
+    t1.prompt_statement, t1.statement_source = "From the issue", "issue+rewrite"
     t2.prompt_statement, t2.statement_source, t2.commit_hint = "Rewritten", "rewrite", "some"
     for t in (t1, t2):
         t.save()
@@ -318,13 +366,13 @@ def test_report_split_by_source(tmp_path: Path, monkeypatch):
     md = md_path.read_text()
     section = _section(md, "Task descriptions")
     rows = [ln for ln in section.splitlines() if ln.startswith("| ")]
-    assert rows[0] == "| Agent | Resolved, linked issue | Resolved, AI rewrite | Resolved, commit message |"
+    assert rows[0] == "| Agent | Resolved, rewritten issue | Resolved, rewritten commit | Resolved, commit message |"
     assert "| claude | 1/1 (100%) | 0/1 (0%) | 1/1 (100%) |" in rows
     assert not any(r.startswith(("| oracle", "| noop")) for r in rows)
     assert _scoreboard_rows(md)["claude"][1] == "2/3 (67%)"
-    assert "Task descriptions shown to agents: 1 linked issue, 1 AI rewrite, 1 commit message." in md
+    assert "Task descriptions shown to agents: 1 rewritten issue, 1 rewritten commit, 1 commit message." in md
     html = html_path.read_text()
-    assert "<h2>Task descriptions</h2>" in html and "Resolved, AI rewrite" in html
+    assert "<h2>Task descriptions</h2>" in html and "Resolved, rewritten commit" in html
     assert before != [_without_timestamp(md), _without_timestamp(html)]
 
 
@@ -336,4 +384,4 @@ def test_report_single_source_has_no_split(tmp_path: Path, monkeypatch):
         t.save()
     md = report.write_report()[0].read_text()
     assert "## Task descriptions" not in md
-    assert "Task descriptions shown to agents: 3 AI rewrite." in md
+    assert "Task descriptions shown to agents: 3 rewritten commit." in md

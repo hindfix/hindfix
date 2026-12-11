@@ -4,14 +4,20 @@ A task's `statement` is the fix commit's message, which often says what to
 change ("write ESC as \\u001b instead of \\e"). For each valid task this stage
 sets `prompt_statement`, the text agents see, from:
 
-  issue    the GitHub issue the commit links ("Fixes #12"; or "(#34)" when #34
-           is a PR whose body links an issue). Title and body only, patches
-           stripped, capped in length.
-  rewrite  otherwise, an AI rewrite of the commit as a symptoms-only bug report,
-           made by the [describe] cmd in hindfix.toml (Claude Code headless with
-           no tools by default). It also rates how much the commit message gives
-           the fix away (`commit_hint`: none / some / solution).
-  commit   nothing usable: the task keeps the commit message, as before.
+  issue+rewrite  the GitHub issue the commit links ("Fixes #12"; or "(#34)"
+                 when #34 is a PR whose body links an issue), rewritten by an
+                 AI to keep the reproduction, actual vs expected behaviour and
+                 versions, and drop any cause, internal names or fix. Issue
+                 reporters often name the cause or the fix themselves.
+  rewrite        no usable issue: an AI rewrite of the commit as a
+                 symptoms-only bug report.
+  issue          the raw issue text (title and body, patches stripped); only
+                 with --no-rewrite, an explicit opt-in: it can leak the fix.
+  commit         nothing usable, or the rewrite failed: the commit message.
+
+The rewrite is the [describe] cmd in hindfix.toml (Claude Code headless with no
+tools by default). It also rates how much the commit message (`commit_hint`)
+and the issue (`issue_hint`) give the fix away: none / some / solution.
 
 Runs on the host, never in an agent's sandbox. Any failure (no network, rate
 limit, rewrite error, unparseable output) falls back to the commit message.
@@ -42,7 +48,8 @@ from .models import (
     load_tasks,
 )
 
-SOURCE_ISSUE = "issue"
+SOURCE_ISSUE = "issue"  # raw issue text: only with --no-rewrite
+SOURCE_ISSUE_REWRITE = "issue+rewrite"
 SOURCE_REWRITE = "rewrite"
 SOURCE_COMMIT = "commit"
 HINT_LEVELS = ("none", "some", "solution")
@@ -273,28 +280,27 @@ class GitHub:
 # ---------------------------------------------------------------- AI rewrite
 
 REWRITE_PROMPT = """You are helping build a benchmark of real bugs for coding agents. Below is a
-bug fix from the {repo} project: its commit message, its source change, and the
-names of the tests that failed before the fix and pass after it.
+bug fix from the {repo} project: {inputs}.
 
 Write the bug report a user could have filed BEFORE the fix existed.
 - Describe only the symptom: what the user did, what happened, and what they
   expected instead.
-- Add a minimal reproduction (a few lines using the public API, with the actual
-  and expected result) only if it is obvious from the change and the tests.
+{issue_rules}- Add a minimal reproduction (a few lines using the public API, with the actual
+  and expected result) only if it is obvious from the material below.
   Do not invent output you are not sure of.
 - Do NOT mention the cause, how to fix it, the files or internal
-  functions/classes/variables the fix changes, or the tests. Public API names a
-  user would call are fine.
-- At most about 150 words, plain text, no headings.
+  functions/classes/variables the fix changes, patches, or the tests. Public
+  API names a user would call are fine.
+- At most about {words} words, plain text, no headings.
 
-Also rate how much the ORIGINAL commit message gives the fix away:
+Rate how much each ORIGINAL text below gives the fix away:
 - "none": it describes the symptom only, or is vague
 - "some": it points at the cause or the code to change, without spelling out the change
 - "solution": it says what change to make
 
 Reply with only this JSON object and nothing else:
-{{"report": "<the bug report>", "commit_hint": "none" | "some" | "solution"}}
-
+{{{json_shape}}}
+{issue_section}
 === commit message
 {message}
 
@@ -305,10 +311,34 @@ Reply with only this JSON object and nothing else:
 {tests}
 """
 
+ISSUE_RULES = """- Base the report on the issue below: keep its reproduction, its actual vs
+  expected behaviour and the versions it names. Drop everything in it about the
+  cause, file/function/class names inside the library, patches, and fix
+  suggestions.
+"""
+HINT_ENUM = '"none" | "some" | "solution"'
 
-def rewrite_prompt(task: Task) -> str:
+
+def rewrite_prompt(task: Task, issue: str | None = None) -> str:
+    """The rewriter's prompt; with `issue`, the linked issue's text is the base
+    of the report and its own hint level is rated too."""
+    if issue:
+        inputs = ("the GitHub issue it fixes, its commit message, its source change, and the "
+                  "names of the tests that failed before the fix and pass after it")
+        shape = f'"report": "<the bug report>", "commit_hint": {HINT_ENUM}, "issue_hint": {HINT_ENUM}'
+        section = f"\n=== issue\n{issue}\n"
+    else:
+        inputs = ("its commit message, its source change, and the names of the tests that failed "
+                  "before the fix and pass after it")
+        shape = f'"report": "<the bug report>", "commit_hint": {HINT_ENUM}'
+        section = ""
     return REWRITE_PROMPT.format(
         repo=task.repo,
+        inputs=inputs,
+        issue_rules=ISSUE_RULES if issue else "",
+        words=250 if issue else 150,
+        json_shape=shape,
+        issue_section=section,
         message=clean_statement(task.statement),
         diff=cap(task.gold_patch or "(not available)", MAX_DIFF_CHARS),
         tests="\n".join(f"- {t}" for t in task.fail_to_pass) or "- (not recorded)",
@@ -343,11 +373,23 @@ def run_rewriter(cmd: str, prompt: str, timeout_s: float) -> str:
     return out
 
 
-def parse_rewrite(output: str) -> tuple[str, str | None]:
-    """(report, commit_hint) from the rewriter's reply. Accepts the JSON object
-    alone, in a ``` fence, or surrounded by text; also unwraps a `claude -p
-    --output-format json` envelope. commit_hint is None if missing or unknown.
-    Raises ValueError when there is no usable report."""
+@dataclass
+class Rewrite:
+    report: str
+    commit_hint: str | None = None  # none | some | solution, None if missing or unknown
+    issue_hint: str | None = None  # the same rating for the issue text, when one was given
+
+
+def _hint(value: Any) -> str | None:
+    value = value.strip().lower() if isinstance(value, str) else None
+    return value if value in HINT_LEVELS else None
+
+
+def parse_rewrite(output: str) -> Rewrite:
+    """The rewriter's reply. Accepts the JSON object alone, in a ``` fence, or
+    surrounded by text; also unwraps a `claude -p --output-format json`
+    envelope. Unknown or missing hint ratings become None. Raises ValueError
+    when there is no usable report."""
     obj = _find_json_object(output)
     if obj is None:
         raise ValueError("no JSON object in the output")
@@ -358,9 +400,8 @@ def parse_rewrite(output: str) -> tuple[str, str | None]:
     report = obj.get("report")
     if not isinstance(report, str) or not report.strip():
         raise ValueError('no "report" text in the JSON')
-    hint = obj.get("commit_hint", obj.get("hint"))
-    hint = hint.strip().lower() if isinstance(hint, str) else None
-    return cap(report, MAX_ISSUE_CHARS), hint if hint in HINT_LEVELS else None
+    return Rewrite(cap(report, MAX_ISSUE_CHARS), _hint(obj.get("commit_hint", obj.get("hint"))),
+                   _hint(obj.get("issue_hint")))
 
 
 def _find_json_object(text: str) -> dict[str, Any] | None:
@@ -387,7 +428,7 @@ def _find_json_object(text: str) -> dict[str, Any] | None:
 @dataclass
 class Outcome:
     task_id: str
-    action: str  # issue | rewrite | commit | skipped
+    action: str  # issue+rewrite | rewrite | issue | commit | skipped
     detail: str = ""
 
 
@@ -440,32 +481,40 @@ def describe_tasks(
         if gh and gh.down and not warned_down:
             log(f"warning: {gh.down}; no more issue lookups this run")
             warned_down = True
-        if linked:
-            t.prompt_statement = linked.text
-            t.statement_source = SOURCE_ISSUE
-            t.statement_ref = f"{gh.owner}/{gh.repo}#{linked.number}"
-            t.commit_hint = None
-            t.save()
-            via = f" via PR #{linked.via_pr}" if linked.via_pr else ""
-            outcomes.append(Outcome(t.task_id, SOURCE_ISSUE, f"issue #{linked.number}{via}"))
-            log(f"{t.task_id}: issue #{linked.number}{via}")
-            continue
+        ref = f"{gh.owner}/{gh.repo}#{linked.number}" if gh and linked else None
+        found = f"issue #{linked.number}" + (f" via PR #{linked.via_pr}" if linked.via_pr else "") if linked else ""
         if not rewrite:
-            outcomes.append(Outcome(t.task_id, SOURCE_COMMIT, "no linked issue"))
-            log(f"{t.task_id}: no linked issue; keeps the commit message")
+            if linked:  # explicit opt-in (--no-rewrite): the raw issue text, which can leak the fix
+                _set(t, linked.text, SOURCE_ISSUE, ref, None, None)
+                outcomes.append(Outcome(t.task_id, SOURCE_ISSUE, found))
+                log(f"{t.task_id}: {found}, raw text (not rewritten)")
+            else:
+                outcomes.append(Outcome(t.task_id, SOURCE_COMMIT, "no linked issue"))
+                log(f"{t.task_id}: no linked issue; keeps the commit message")
             continue
         try:
-            report, hint = parse_rewrite(run_rewriter(config.describe.cmd, rewrite_prompt(t),
-                                                      config.describe.timeout_s))
+            rw = parse_rewrite(run_rewriter(config.describe.cmd, rewrite_prompt(t, linked.text if linked else None),
+                                            config.describe.timeout_s))
         except (RewriteError, ValueError) as e:
-            outcomes.append(Outcome(t.task_id, SOURCE_COMMIT, f"rewrite failed: {e}"))
-            log(f"warning: {t.task_id}: rewrite failed ({e}); keeps the commit message")
+            what = f"rewrite of {found}" if linked else "rewrite"
+            outcomes.append(Outcome(t.task_id, SOURCE_COMMIT, f"{what} failed: {e}"))
+            log(f"warning: {t.task_id}: {what} failed ({e}); keeps the commit message")
             continue
-        t.prompt_statement = report
-        t.statement_source = SOURCE_REWRITE
-        t.statement_ref = None
-        t.commit_hint = hint
-        t.save()
-        outcomes.append(Outcome(t.task_id, SOURCE_REWRITE, f"commit hint: {hint or 'unrated'}"))
-        log(f"{t.task_id}: rewritten (commit message gives away: {hint or 'unrated'})")
+        hints = f"commit gives away: {rw.commit_hint or 'unrated'}"
+        if linked:
+            hints += f", issue gives away: {rw.issue_hint or 'unrated'}"
+            _set(t, rw.report, SOURCE_ISSUE_REWRITE, ref, rw.commit_hint, rw.issue_hint)
+            outcomes.append(Outcome(t.task_id, SOURCE_ISSUE_REWRITE, f"{found} rewritten; {hints}"))
+            log(f"{t.task_id}: {found}, rewritten ({hints})")
+        else:
+            _set(t, rw.report, SOURCE_REWRITE, None, rw.commit_hint, None)
+            outcomes.append(Outcome(t.task_id, SOURCE_REWRITE, hints))
+            log(f"{t.task_id}: no issue, commit rewritten ({hints})")
     return outcomes
+
+
+def _set(t: Task, text: str, source: str, ref: str | None, commit_hint: str | None,
+         issue_hint: str | None) -> None:
+    t.prompt_statement, t.statement_source, t.statement_ref = text, source, ref
+    t.commit_hint, t.issue_hint = commit_hint, issue_hint
+    t.save()
