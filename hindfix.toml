@@ -20,11 +20,16 @@ test_timeout_s = 600
 [sandbox]
 backend = "local"
 # docker only:
-# allowlist (default): no way out except HTTPS to allow_hosts, via a proxy.
-# bridge: open network. none: no network at all.
+# allowlist (default): no way out except HTTPS, via a proxy, to the hosts of
+# the phase that runs: install_hosts while installing, the agent's hosts while
+# it works, nothing during tests. bridge: open network. none: no network at all.
 network = "allowlist"
-# allow_hosts = ["api.anthropic.com", "pypi.org", "files.pythonhosted.org",
-#                "registry.npmjs.org", "registry.yarnpkg.com", "repo.yarnpkg.com"]
+# install_hosts = ["pypi.org", "files.pythonhosted.org",
+#                  "registry.npmjs.org", "registry.yarnpkg.com", "repo.yarnpkg.com"]
+# For agents without their own [agents.<name>] allow_hosts:
+# agent_hosts = ["api.anthropic.com"]
+# Deprecated single list, used for install_hosts and agent_hosts where unset:
+# allow_hosts = [...]
 memory = "3g"   # keep below the Docker VM's memory (Colima here: 4 GB)
 cpus = 2
 pids_limit = 2048
@@ -52,6 +57,10 @@ disk_limit = "8g"
 #              score into fixes on or before it vs after it, and warns when most
 #              tasks predate it; `hindfix report --after-cutoff` scores only
 #              fixes after every compared agent's cutoff. Optional.
+#   allow_hosts  docker, network = "allowlist": the hosts the agent may reach
+#              while it works, e.g. ["api.openai.com"]. Default: [sandbox] agent_hosts.
+#   registries true: also the package registries ([sandbox] install_hosts) while
+#              it works. Default false (registries accept uploads too).
 # If the agent prints JSON with total_cost_usd / num_turns / usage, hindfix records them.
 #
 # Example for another CLI agent:

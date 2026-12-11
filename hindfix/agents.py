@@ -50,6 +50,11 @@ def format_run(label: str, r: RunResult) -> str:
 
 class Agent:
     name: str = ""
+    # Network while it works (docker backend, network = "allowlist"): these
+    # hosts, None for [sandbox] agent_hosts; plus the package registries if
+    # `registries`. Built-in agents need none.
+    allow_hosts: tuple[str, ...] | list[str] | None = ()
+    registries: bool = False
 
     def act(self, sb: Sandbox, ws: Workspace, task: Task) -> AgentOutcome:
         raise NotImplementedError
@@ -94,6 +99,7 @@ class ShellAgent(Agent):
     def __init__(self, cfg: AgentConfig):
         self.cfg = cfg
         self.name = cfg.name
+        self.allow_hosts, self.registries = cfg.allow_hosts, cfg.registries
 
     def act(self, sb: Sandbox, ws: Workspace, task: Task) -> AgentOutcome:
         # env entries: "NAME" copies NAME from the host if set; "NAME=value" sets it

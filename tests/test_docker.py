@@ -265,22 +265,20 @@ def test_container_sweep_skips_other_hosts():
             subprocess.run(["docker", "rm", "-f", name], capture_output=True)
 
 
-def test_allowlist_network_only_reaches_listed_hosts(sb):
-    """Default network = "allowlist": HTTPS to a listed host works through the
-    proxy; unlisted hosts, plain HTTP, direct connections and DNS do not."""
-    assert sb.network == "allowlist"
-    probe = r'''
-import socket, urllib.request, urllib.error
+# ---------------------------------------------------------------- network per phase (#17)
+
+PROBE = r'''
+import json, os, socket, urllib.request, urllib.error
 def get(url):
     try:
         return urllib.request.urlopen(url, timeout=20).status
     except urllib.error.HTTPError as e:
-        return e.code
+        return e.code  # an answer from the host itself (e.g. 404): it was reached
     except Exception as e:
         return type(e).__name__
-def direct():
+def connect(host, port):
     try:
-        socket.create_connection(("1.1.1.1", 443), timeout=5).close(); return "open"
+        socket.create_connection((host, port), timeout=5).close(); return "open"
     except OSError:
         return "blocked"
 def dns():
@@ -288,20 +286,118 @@ def dns():
         socket.getaddrinfo("example.com", 443); return "resolved"
     except OSError:
         return "failed"
-print(get("https://pypi.org/simple/pip/"), get("https://example.com/"), get("http://pypi.org/"), direct(), dns())
+proxy = os.environ["HTTPS_PROXY"].split("//")[1].rsplit(":", 1)
+print(json.dumps({"pypi": get("https://pypi.org/simple/pip/"), "api": get("https://api.anthropic.com/"),
+                  "unlisted": get("https://example.com/"), "plain": get("http://pypi.org/"),
+                  "direct": connect("1.1.1.1", 443), "proxy": connect(proxy[0], int(proxy[1])), "dns": dns()}))
 '''
+
+
+def _probe(sb, ws) -> dict:
+    import json
+    path = ws.root / "tmp" / "probe.py"
+    path.write_text(PROBE)
+    r = sb.run(f"python3 {path}", cwd=ws.workspace, env=sb.env(ws), timeout=180)
+    assert r.exit_code == 0, r.stdout + r.stderr
+    return json.loads(r.stdout)
+
+
+def _reached(v) -> bool:
+    return isinstance(v, int)  # an HTTP status from the host, not an exception name
+
+
+def test_network_per_phase(sb):
+    """network = "allowlist": install reaches the registries only, the agent its
+    API only (registries if it opts in), tests nothing at all; the blocked-access
+    note is per phase; nothing is left behind."""
+    assert sb.network == "allowlist"
     with sb.workspace() as ws:
-        (ws.root / "tmp" / "probe.py").write_text(probe)
-        r = sb.run("python3 " + str(ws.root / "tmp" / "probe.py"), cwd=ws.workspace, env=sb.env(ws), timeout=120)
-    assert r.exit_code == 0, r.stderr
-    allowed, unlisted, plain, direct, dns = r.stdout.split()
-    assert allowed == "200"
-    assert unlisted != "200" and plain != "200"
-    assert direct == "blocked"
-    assert dns == "failed"
+        before = _probe(sb, ws)  # no phase yet: nothing allowed
+        sb.set_phase(ws, "install")
+        install = _probe(sb, ws)
+        sb.set_phase(ws, "agent")
+        agent = _probe(sb, ws)
+        sb.set_phase(ws, "agent", registries=True)
+        opted_in = _probe(sb, ws)
+        sb.set_phase(ws, "tests")
+        tests = _probe(sb, ws)
+        blocked = sb.blocked()
+    assert not _reached(before["pypi"]) and not _reached(before["api"])
+    assert install["pypi"] == 200 and not _reached(install["api"])
+    assert _reached(agent["api"]) and not _reached(agent["pypi"])
+    assert _reached(opted_in["api"]) and opted_in["pypi"] == 200
+    for phase in (before, install, agent, opted_in, tests):
+        assert not _reached(phase["unlisted"]), phase
+        assert phase["plain"] == 403 or not _reached(phase["plain"]), phase  # the proxy's own refusal
+        assert phase["direct"] == "blocked" and phase["dns"] == "failed", phase
+    # tests: off the network entirely, so not even the proxy answers
+    assert not _reached(tests["pypi"]) and not _reached(tests["api"]) and tests["proxy"] == "blocked"
+    assert install["proxy"] == "open"
+    assert "api.anthropic.com:443" in blocked["install"] and "pypi.org:443" in blocked["agent"]
+    assert "example.com:443" in blocked["start"]
     # proxy and network are gone with the workspace
     names = _docker_out("ps", "-a", "--format", "{{.Names}}") + _docker_out("network", "ls", "--format", "{{.Name}}")
     assert f"hindfix-proxy-{ws.token[:12]}" not in names and f"hindfix-net-{ws.token[:12]}" not in names
+
+
+TUNNEL = r'''
+import os, socket, ssl, time
+out = open("/tmp/tunnel.out", "a", buffering=1)
+def head(t):
+    t.sendall(b"HEAD /simple/pip/ HTTP/1.1\r\nHost: pypi.org\r\n\r\n")
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = t.recv(4096)
+        if not chunk:
+            return "closed"
+        data += chunk
+    return data.split(b" ", 2)[1].decode()
+try:
+    host, port = os.environ["HTTPS_PROXY"].split("//")[1].rsplit(":", 1)
+    s = socket.create_connection((host, int(port)), timeout=20)
+    s.sendall(b"CONNECT pypi.org:443 HTTP/1.1\r\nHost: pypi.org:443\r\n\r\n")
+    reply = b""
+    while b"\r\n\r\n" not in reply:
+        reply += s.recv(1)
+    t = ssl.create_default_context().wrap_socket(s, server_hostname="pypi.org")
+    out.write("first " + head(t) + "\n")
+    while not os.path.exists("/tmp/go"):
+        time.sleep(0.1)
+    try:
+        second = head(t)
+    except Exception:
+        second = "closed"
+    out.write("second " + second + "\n")
+except Exception as e:
+    out.write("error " + repr(e) + "\n")
+'''
+
+
+def test_tunnel_does_not_survive_a_phase_change(sb):
+    """A connection opened in one phase is dropped when the phase changes, even
+    to a phase that still allows its host. (Between hindfix's commands nothing
+    is left running in the container anyway; this holds a tunnel open from a
+    process started behind run()'s back, to check the proxy on its own.)"""
+    import subprocess
+    with sb.workspace() as ws:
+        tmp = ws.root / "tmp"
+        (tmp / "tunnel.py").write_text(TUNNEL)
+        out = tmp / "tunnel.out"
+        sb.set_phase(ws, "install")
+        subprocess.run(["docker", "exec", "-d", "--user", f"{os.getuid()}:{os.getgid()}", sb._container,
+                        "python3", "/tmp/tunnel.py"], check=True, capture_output=True)
+        deadline = time.monotonic() + 60
+        while "first" not in (out.read_text() if out.exists() else "") and time.monotonic() < deadline:
+            time.sleep(0.2)
+        assert out.read_text().startswith("first 200"), out.read_text()
+        sb.set_phase(ws, "agent", registries=True)  # pypi.org is still allowed here
+        (tmp / "go").write_text("")
+        deadline = time.monotonic() + 60
+        while "second" not in out.read_text() and "error" not in out.read_text() and time.monotonic() < deadline:
+            time.sleep(0.2)
+        assert out.read_text().splitlines()[-1] == "second closed", out.read_text()
+        # a new connection in the new phase works
+        assert _probe(sb, ws)["pypi"] == 200
 
 
 # ---------------------------------------------------------------- disk limit

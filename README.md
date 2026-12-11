@@ -148,6 +148,8 @@ docker_setup = []   # docker only: installs into the image, e.g. the agent's CLI
 home = "temp"       # local only: "host" keeps your real HOME, for CLIs that keep their login there
 timeout_s = 900
 # cutoff = "2026-03-01"   # the model's training cutoff, "YYYY-MM-DD"
+# allow_hosts = ["api.example.com"]   # docker: the hosts it may reach (default: api.anthropic.com)
+# registries = false                  # docker: also the package registries while it works
 ```
 
 The agent runs in the workspace and must edit files and exit. It sees only the
@@ -172,6 +174,7 @@ run `claude setup-token` and export `CLAUDE_CODE_OAUTH_TOKEN`.
 | --- | --- | --- |
 | Where the agent runs | its own container, as your uid, no capabilities, read-only system files | a temp folder, as you |
 | What it can see | only its workspace, the prompt, its environment and a throwaway home folder | your whole machine, including hindfix's task files and the real fix |
+| Network | per phase: package registries while installing, the model API while the agent works, nothing during tests | open |
 | Limits | memory, CPUs, processes and disk | none |
 | On timeout | every process stopped; if that fails, the container is paused | the process group is stopped |
 | Use it for | any agent | agents you trust to try honestly |
@@ -191,17 +194,46 @@ config are kept but flagged in the report.
 - Agent install steps are baked into a cached image once per setup list.
   Workspaces live under `~/.cache/hindfix/ws`: give Colima or Docker Desktop
   that folder (it needs nothing else from your home folder).
-- **Network allowlist (default).** The agent's container sits on an internal
-  network with no route out and no DNS. Its only way out is a proxy that allows
-  HTTPS to `allow_hosts`: the Anthropic API and the Python and npm registries
-  by default. Plain HTTP, other hosts and raw IPs are refused, and each task
-  lists what was blocked. Add your agent's API host (e.g. `api.openai.com`)
-  to `[sandbox] allow_hosts`; `network = "bridge"` opens everything and
+- **Network allowlist per phase (default).** The container sits on an internal
+  network with no route out and no DNS. Its only way out is a proxy that
+  allows HTTPS to the hosts of the phase that is running, and nothing before
+  the first phase:
+
+  | Phase | May reach (defaults) | Set with |
+  | --- | --- | --- |
+  | install (venv and install command) | `pypi.org`, `files.pythonhosted.org`, `registry.npmjs.org`, `registry.yarnpkg.com`, `repo.yarnpkg.com` | `[sandbox] install_hosts` |
+  | agent | `api.anthropic.com`; nothing for the built-in oracle and noop | `[agents.<name>] allow_hosts`, else `[sandbox] agent_hosts` |
+  | tests (validate, strength, scoring) | nothing: the container is taken off the network, only loopback is left | fixed |
+
+  An agent gets no package registries unless it opts in with
+  `[agents.<name>] registries = true` (then it also gets `install_hosts`):
+  `registry.npmjs.org` and PyPI accept uploads too. Add your agent's API host
+  there, e.g. `allow_hosts = ["api.openai.com"]`. An entry `"pypi.org"` allows
+  that name only, `".example.com"` the domain and every subdomain. Plain HTTP,
+  other ports and raw IPs are always refused, and each workspace lists what was
+  blocked, by phase. `network = "bridge"` opens everything for every phase and
   `network = "none"` cuts everything.
-- **What the allowlist doesn't stop.** An agent can still send your code to an
-  allowed host, and it can read the API token it is given: use a separate,
-  spend-capped key. Containers share the VM's kernel, so a kernel exploit could
-  escape the container (into the Colima VM, not macOS).
+- **How the switch works.** The proxy stays up for the whole workspace.
+  Between two commands (when nothing runs in the container: every command's
+  leftover processes are killed when it ends) hindfix tells the proxy the new
+  phase through `docker exec` and a Unix socket only processes inside the proxy
+  container can reach. The proxy drops every open connection, tunnels included,
+  before it confirms, so no connection lasts into the next phase; if it can't
+  confirm, the task stops with an error. For the tests phase the container is
+  also disconnected from its network.
+- **`[sandbox] allow_hosts`** (the old single list) still works: it is used for
+  install and agent phases where `install_hosts` or `agent_hosts` is not set,
+  so a config that relied on it behaves as before, except that tests now get no
+  network. Replace it with the two keys to get the split.
+- **What the allowlist doesn't stop.** An agent can still send your code to a
+  host it is allowed, such as its model API (with a key of its own, too: the
+  proxy can't tell keys apart), and it can read the API token it is given: use
+  a separate, spend-capped key. Install commands run code from the repo (and,
+  when scoring, from the agent's patch) with the registries open, so a patch
+  could upload something while it is installed, though it can't reach the model
+  API then. Tests that need the network fail, so such tasks don't validate.
+  Containers share the VM's kernel, so a kernel exploit could escape the
+  container (into the Colima VM, not macOS).
 - **Disk limit.** `[sandbox] disk_limit` (default `"8g"`, e.g. `"4g"` or
   `"512m"`, `"none"` to turn it off) caps what one workspace holds: the repo,
   its venv or `node_modules`, caches, `/tmp` and the home folder. A real pnpm
@@ -259,13 +291,14 @@ your CI (GitHub Actions)                    dashboard
 Already in place: no root and no Linux capabilities in the container, a
 read-only filesystem, Docker's seccomp and AppArmor profiles, no Docker socket,
 memory, CPU and process limits, a disk limit per workspace
-([#4](../../issues/4), a watchdog), a network allowlist, and a Colima VM that sees
-only `~/.cache/hindfix`. Next, most useful first (tracked as issues with the
+([#4](../../issues/4), a watchdog), a network allowlist per phase (registries
+only while installing, the model API only while the agent works, nothing while
+tests run; [#17](../../issues/17)), and a Colima VM that sees only
+`~/.cache/hindfix`. Next, most useful first (tracked as issues with the
 `security` label):
 
 | Step | What it closes | Size | Issue |
 | --- | --- | --- | --- |
-| Network per phase: registries only while installing, the model API only while the agent works, nothing while tests run | Sending code out through an allowed registry (e.g. `npm publish` with the agent's own token) | small | [#17](../../issues/17) |
 | A dedicated Colima VM for hindfix (`colima start -p hindfix`) | A container escape landing in a VM that holds other projects' containers and images | small | [#1](../../issues/1) |
 | gVisor runtime (`runtime = "gvisor"`), on by default for untrusted agents | Linux kernel exploits: each container gets its own user-space kernel | medium | [#2](../../issues/2) |
 | User-namespace remapping in Docker | Root inside the container being root in the VM after an escape | small–medium | [#3](../../issues/3) |

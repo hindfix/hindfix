@@ -41,7 +41,7 @@ def validation_logs_dir() -> Path:
     return STATE_DIR / "validation"
 
 
-from .netproxy import DEFAULT_ALLOW_HOSTS  # noqa: E402 - shared with the sandbox
+from .netproxy import DEFAULT_AGENT_HOSTS, DEFAULT_INSTALL_HOSTS  # noqa: E402 - shared with the sandbox
 
 # ---------------------------------------------------------------- language profiles
 #
@@ -368,9 +368,17 @@ class AgentConfig:
     # The model's training cutoff, "YYYY-MM-DD". The report splits this agent's
     # score into fixes on or before it (possibly memorised) and fixes after it.
     cutoff: str | None = None
+    # docker backend, network = "allowlist": the hosts this agent may reach while
+    # it works. None = [sandbox] agent_hosts (the Anthropic API by default).
+    allow_hosts: list[str] | None = None
+    # also allow the package registries ([sandbox] install_hosts) while it works
+    registries: bool = False
 
     def __post_init__(self) -> None:
         self.cutoff = parse_cutoff(self.cutoff, self.name)
+        self.allow_hosts = parse_hosts(self.allow_hosts, f"[agents.{self.name}] allow_hosts")
+        if not isinstance(self.registries, bool):
+            raise ValueError(f"[agents.{self.name}] registries must be true or false, got {self.registries!r}")
 
 
 CUTOFF_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -399,10 +407,18 @@ class SandboxConfig:
     The rest applies to docker only."""
 
     backend: str = "local"
-    # "allowlist": no route out except HTTPS to allow_hosts, through a proxy.
-    # "bridge": open network. "none": no network at all.
+    # "allowlist": no route out except HTTPS to the current phase's hosts,
+    # through a proxy (see sandbox.phase_hosts). "bridge": open network.
+    # "none": no network at all.
     network: str = "allowlist"
-    allow_hosts: list[str] = field(default_factory=lambda: list(DEFAULT_ALLOW_HOSTS))
+    # Hosts the install step may reach (package registries).
+    install_hosts: list[str] | None = None
+    # Hosts an agent may reach while it works, unless it sets its own
+    # [agents.<name>] allow_hosts. Tests never get any.
+    agent_hosts: list[str] | None = None
+    # Deprecated: the old single allowlist. Used for install_hosts and/or
+    # agent_hosts where those are not set.
+    allow_hosts: list[str] | None = None
     memory: str = "3g"
     cpus: float = 2.0
     pids_limit: int = 2048
@@ -412,6 +428,51 @@ class SandboxConfig:
 
     def __post_init__(self) -> None:
         parse_size(self.disk_limit, "[sandbox] disk_limit")  # fails fast on a bad value
+        legacy = parse_hosts(self.allow_hosts, "[sandbox] allow_hosts")
+        install = parse_hosts(self.install_hosts, "[sandbox] install_hosts")
+        agent = parse_hosts(self.agent_hosts, "[sandbox] agent_hosts")
+        if legacy is not None and install is not None and agent is not None:
+            raise ValueError("[sandbox] allow_hosts has no effect when install_hosts and agent_hosts are "
+                             "both set; remove it")
+        self.allow_hosts = legacy
+        self.install_hosts = install if install is not None else (
+            legacy if legacy is not None else list(DEFAULT_INSTALL_HOSTS))
+        self.agent_hosts = agent if agent is not None else (
+            legacy if legacy is not None else list(DEFAULT_AGENT_HOSTS))
+
+
+_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_HOST_RE = re.compile(rf"\.?{_LABEL}(?:\.{_LABEL})*")
+
+
+def parse_hosts(value: Any, key: str) -> list[str] | None:
+    """A network allowlist: a list of host names, each "api.example.com"
+    (that name only) or ".example.com" (it and every subdomain). None stays
+    None (not set); [] allows nothing. Raises ValueError, naming `key`."""
+    if value is None:
+        return None
+    if isinstance(value, str) or not isinstance(value, (list, tuple)):
+        raise ValueError(f'{key} must be a list of host names, e.g. ["api.example.com"]; got {value!r}')
+    out: list[str] = []
+    for h in value:
+        if not isinstance(h, str):
+            raise ValueError(f"{key}: {h!r} is not a host name")
+        name = h.strip().lower().rstrip(".")
+        if "://" in name or "/" in name or ":" in name:
+            raise ValueError(f'{key}: {h!r} must be a bare host name such as "api.example.com" '
+                             "(no scheme, port or path: only HTTPS on port 443 is ever allowed)")
+        if "*" in name:
+            raise ValueError(f'{key}: {h!r}: wildcards are not supported; write ".example.com" '
+                             "(a leading dot) to allow a domain and all its subdomains")
+        if not _HOST_RE.fullmatch(name):
+            raise ValueError(f"{key}: {h!r} is not a host name")
+        if name.lstrip(".").replace(".", "").isdigit():
+            raise ValueError(f"{key}: {h!r}: IP addresses are never allowed, use a host name")
+        if name.startswith(".") and "." not in name[1:]:
+            raise ValueError(f"{key}: {h!r} would allow a whole top-level domain")
+        if name not in out:
+            out.append(name)
+    return out
 
 
 _SIZE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*([kmgt]?)(?:i?b)?", re.IGNORECASE)
@@ -463,7 +524,10 @@ def load_config(path: Path | None = None) -> Config:
         for name, a in raw.get("agents", {}).items()
     }
     sb_fields = {f.name for f in fields(SandboxConfig)}
-    sandbox = SandboxConfig(**{k: v for k, v in raw.get("sandbox", {}).items() if k in sb_fields})
+    unknown = sorted(set(raw.get("sandbox", {})) - sb_fields)
+    if unknown:  # a misspelt network key must not silently fall back to a default
+        raise ValueError(f"unknown [sandbox] key {unknown[0]!r}; known: {', '.join(sorted(sb_fields))}")
+    sandbox =SandboxConfig(**{k: v for k, v in raw.get("sandbox", {}).items() if k in sb_fields})
     return Config(repo=repo, agents=agents, sandbox=sandbox)
 
 
