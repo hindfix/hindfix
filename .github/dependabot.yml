@@ -1,0 +1,10 @@
+# Opens a PR when a pinned GitHub Action has an update (weekly, grouped in one PR).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

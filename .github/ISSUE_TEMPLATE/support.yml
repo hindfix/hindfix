@@ -1,0 +1,39 @@
+name: Support for an agent or language
+description: Ask for (or offer) support for another coding agent, language or test runner
+labels: [enhancement]
+body:
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What to add
+      options: [A coding agent, A language, A test runner or package manager]
+    validations:
+      required: true
+  - type: input
+    id: name
+    attributes:
+      label: Name
+      placeholder: e.g. Aider, Go, cargo test, uv
+    validations:
+      required: true
+  - type: textarea
+    id: run
+    attributes:
+      label: How it runs headless
+      description: >
+        For an agent: the command that runs it without a person (flags for
+        no prompts, output format, model), the API hosts it needs, and the env
+        variable for its key. For a language: install and test commands, and
+        how to get JUnit XML from the tests.
+    validations:
+      required: true
+  - type: input
+    id: example
+    attributes:
+      label: An open-source repo to try it on
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Contributing
+      options:
+        - label: I'd like to open the pull request myself (see CONTRIBUTING.md)

@@ -1,0 +1,45 @@
+name: Bug report
+description: Something in hindfix doesn't work as expected
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you ran, what you expected, and what you got instead.
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command and output
+      description: The hindfix command and the error or the relevant part of its output. Remove any keys or tokens.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: config
+    attributes:
+      label: hindfix.toml
+      description: Your config, or the parts that differ from `hindfix init`. Remove any keys or tokens.
+      render: toml
+  - type: input
+    id: version
+    attributes:
+      label: hindfix version
+      description: Output of `pip show hindfix | grep Version`
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      description: OS, Python version, and Docker setup (Docker Desktop, Colima, Linux Docker).
+      placeholder: macOS 27, Python 3.12, Colima 0.9
+    validations:
+      required: true
+  - type: input
+    id: repo
+    attributes:
+      label: Repository being benchmarked
+      description: A public URL if you can share it; it makes the bug much easier to reproduce.
