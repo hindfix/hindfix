@@ -45,22 +45,21 @@ Needs Python 3.11+, git, and Docker (on a Mac without Docker Desktop:
 `brew install colima docker && colima start`).
 
 ```sh
-git clone https://github.com/hindfix/hindfix.git && cd hindfix
-python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
-source .venv/bin/activate
-HINDFIX_DIR=$PWD
+pip install hindfix
 
 # the agent runs in Docker, so it needs a key: an Anthropic API key, or a
 # token for your own Claude subscription from `claude setup-token`
 export ANTHROPIC_API_KEY=...        # or: export CLAUDE_CODE_OAUTH_TOKEN=...
 
-# in the repo you want to benchmark: copy the example config, which defines
-# the `claude` agent and the Docker sandbox, then run everything
+# in the repo you want to benchmark: write the example config (Docker sandbox,
+# network allowlist, a `claude` agent), then run everything
 cd path/to/your/repo
-cp "$HINDFIX_DIR/hindfix.toml" .
+hindfix init
 hindfix all . --agent claude --agent oracle --agent noop
 open .hindfix/report.html
 ```
+
+To work on hindfix itself, see [CONTRIBUTING.md](https://github.com/hindfix/hindfix/blob/main/CONTRIBUTING.md).
 
 `oracle` and `noop` are built-in controls: they must score 100% and 0%, or the
 run is flagged as untrustworthy. They need no key, so
@@ -142,6 +141,7 @@ passes and no test that passed before breaks.
 ## Commands
 
 ```sh
+hindfix init [--language python|javascript] [--force]   # write an example hindfix.toml here
 hindfix mine <repo-path-or-url> [--since 2025-06-01] [--max-commits 500] [--no-keyword-filter]
 hindfix validate [--limit N] [--sandbox local]       # stops once N tasks are valid
 hindfix describe [--limit N] [--task ID ...] [--no-issues] [--no-rewrite] [--force]

@@ -47,6 +47,49 @@ def _sandbox_errors() -> Iterator[None]:
         raise typer.Exit(2) from None
 
 
+def _example_config(language: str) -> str:
+    """The example hindfix.toml shipped with the package, set up for `language`."""
+    from importlib.resources import files
+
+    text = files("hindfix").joinpath("templates/hindfix.example.toml").read_text()
+    if language == "javascript":
+        for old, new in (
+            ('language = "python"', 'language = "javascript"'),
+            ('python = "3.12"', '# python = "3.12"'),
+            ('# node = "22"', 'node = "22"'),
+            ('install = "pip install -e . && pip install pytest"',
+             '# Defaults: npm ci, then jest with jest-junit. Set both for pnpm/yarn/vitest, e.g.\n'
+             '# install = "pnpm install --frozen-lockfile"\n'
+             '# test = "pnpm exec vitest run --reporter=junit --outputFile={junit} {files}"'),
+            ('test = "python -m pytest -q -p no:cacheprovider --junitxml={junit} {files}"\n', ''),
+        ):
+            if old not in text:
+                raise RuntimeError(f"example config changed: {old!r} not found")
+            text = text.replace(old, new, 1)
+    return text
+
+
+@app.command()
+def init(
+    language: str = typer.Option("auto", help="python, javascript, or auto (javascript when package.json exists)."),
+    force: bool = typer.Option(False, "--force", help="Overwrite an existing hindfix.toml."),
+) -> None:
+    """Write an example hindfix.toml here: Docker sandbox, network allowlist and a `claude` agent."""
+    target = Path("hindfix.toml")
+    if target.exists() and not force:
+        typer.echo("hindfix.toml already exists here; pass --force to overwrite it.", err=True)
+        raise typer.Exit(1)
+    if language == "auto":
+        language = "javascript" if Path("package.json").exists() else "python"
+    if language not in ("python", "javascript"):
+        raise typer.BadParameter("use python, javascript or auto", param_hint="--language")
+    target.write_text(_example_config(language))
+    typer.echo(f"wrote hindfix.toml ({language}). Next:\n"
+               "  hindfix all . --agent oracle --agent noop      # free check that the tests work\n"
+               "  export ANTHROPIC_API_KEY=...                   # or CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token`\n"
+               "  hindfix all . --agent claude --agent oracle --agent noop")
+
+
 @app.command()
 def mine(
     repo: str = typer.Argument(..., help="Path or URL of a git repo."),

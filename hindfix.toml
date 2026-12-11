@@ -2,7 +2,7 @@
 
 [repo]
 # Language profile: test-file rules, env setup and default commands.
-# Known: python, javascript (javascript is defined but not yet tested end to end).
+# Known: python, javascript (checked end to end on tomlkit and unjs/ufo).
 language = "python"
 # Interpreter for each workspace venv (python only): resolved as python<version> on PATH.
 python = "3.12"

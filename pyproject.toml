@@ -36,7 +36,7 @@ hindfix = "hindfix.cli:app"
 packages = ["hindfix", "hindfix.templates"]
 
 [tool.setuptools.package-data]
-"hindfix.templates" = ["*.j2"]
+"hindfix.templates" = ["*.j2", "*.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
