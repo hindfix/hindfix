@@ -51,12 +51,14 @@ from hindfix import models  # noqa: E402
 from hindfix.mine import mine_repo  # noqa: E402
 from hindfix.validate import validate_tasks  # noqa: E402
 
+LOCAL = models.Config(sandbox=models.SandboxConfig(backend="local"))  # these tests intend the local backend
+
 
 def test_validate_toy_repo(toy, workdir):
     """Real fix is valid with the right fail_to_pass; fake fix is rejected."""
     path, shas = toy
     mine_repo(str(path))
-    tasks = {t.fix_commit: t for t in validate_tasks()}
+    tasks = {t.fix_commit: t for t in validate_tasks(config=LOCAL)}
 
     real = tasks[shas["real_fix"]]
     assert real.status == "valid", real.reject_reason
@@ -82,15 +84,15 @@ def test_validate_toy_repo(toy, workdir):
 def test_validate_limit_stops_after_valid(toy, workdir):
     path, shas = toy
     mine_repo(str(path))
-    done = validate_tasks(limit=1)
+    done = validate_tasks(limit=1, config=LOCAL)
     # newest first: fake_fix is newer, so it is validated (rejected) before real_fix becomes valid
     assert [t.status for t in done] == ["rejected", "valid"]
-    assert validate_tasks(limit=1) == []  # already have 1 valid
+    assert validate_tasks(limit=1, config=LOCAL) == []  # already have 1 valid
 
 
 def test_install_failure_is_rejected(toy, workdir):
     path, shas = toy
     mine_repo(str(path))
-    cfg = models.Config(repo=models.RepoConfig(install="exit 3"))
+    cfg = models.Config(repo=models.RepoConfig(install="exit 3"), sandbox=LOCAL.sandbox)
     done = validate_tasks(config=cfg)
     assert {t.reject_reason for t in done} == {"install_failed"}

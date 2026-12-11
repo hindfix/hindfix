@@ -36,7 +36,7 @@ from . import models
 from .evaluate import runnable_test_files
 from .models import STATUS_VALID, Config, LanguageProfile, RepoConfig, Task
 from .sandbox import Sandbox, default_sandbox, export_tree, init_single_commit, write_files
-from .validate import PASSED, Log, SideFailed, install, run_tests
+from .validate import PASSED, Log, SideFailed, install, run_tests, warn_if_local
 
 DEFAULT_MAX_VARIANTS = 10
 KINDS = ("partial", "compare", "int", "boolop", "boolconst", "delete")
@@ -362,6 +362,8 @@ def measure_tasks(limit: int | None = None, task_ids: list[str] | None = None, m
     if limit is not None:
         tasks = tasks[:limit]
     sb = sb or default_sandbox(cfg)
+    if tasks:
+        warn_if_local(sb)
     for task in tasks:
         measure_task(task, repo, cfg.repo, sb, max_variants, seed)
         print(f"  {task.task_id}: {format_strength(task.test_strength)}", flush=True)

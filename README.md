@@ -49,7 +49,8 @@ passes and no test that passed before breaks.
 
 ## Install
 
-Needs Python 3.11+, git, and Docker for the isolated backend.
+Needs Python 3.11+, git, and a running Docker: the docker backend is the
+default (see [Isolation](#isolation)).
 
 ```sh
 git clone https://github.com/dotcomaki/hindfix.git && cd hindfix
@@ -62,12 +63,12 @@ On a Mac without Docker Desktop: `brew install colima docker && colima start`.
 
 ```sh
 hindfix mine <repo-path-or-url> [--since 2025-06-01] [--max-commits 500] [--no-keyword-filter]
-hindfix validate [--limit N] [--sandbox docker]      # stops once N tasks are valid
+hindfix validate [--limit N] [--sandbox local]       # stops once N tasks are valid
 hindfix describe [--limit N] [--task ID ...] [--no-issues] [--no-rewrite] [--force]
-hindfix strength [--limit N] [--task ID ...] [--max-variants 10] [--sandbox docker]   # optional
-hindfix run --agent NAME [--agent NAME ...] [--limit 10] [--task ID ...] [--hints] [--sandbox docker]
+hindfix strength [--limit N] [--task ID ...] [--max-variants 10] [--sandbox local]   # optional
+hindfix run --agent NAME [--agent NAME ...] [--limit 10] [--task ID ...] [--hints] [--sandbox local --unsafe-local]
 hindfix report [--after-cutoff] [--weak-below 0.8] [--drop-weak]
-hindfix all <repo-path-or-url> --agent NAME [--limit 10] [--sandbox docker] [--describe]
+hindfix all <repo-path-or-url> --agent NAME [--limit 10] [--sandbox local --unsafe-local] [--describe]
 ```
 
 | Option | Use it to |
@@ -78,7 +79,8 @@ hindfix all <repo-path-or-url> --agent NAME [--limit 10] [--sandbox docker] [--d
 | `--drop-weak` | report: score only tasks with strong or unmeasured tests, and say how many were dropped; combines with `--after-cutoff` |
 | `--task ID` | rerun specific tasks |
 | `--hints` | also tell the agent the hidden tests' names and the function signatures they call, never the test code; scored as a separate entry, e.g. `claude+hints` (Python repos only) |
-| `--sandbox` | choose `local` or `docker` for this command, overriding `hindfix.toml` |
+| `--sandbox` | choose `docker` (default) or `local` for this command, overriding `hindfix.toml` (see [Isolation](#isolation)) |
+| `--unsafe-local` | (`run`, `all`) allow agents other than oracle and noop on the local backend, where they are not sandboxed |
 | `--describe` | (`all` only) run `describe` between validate and run |
 
 ## Task descriptions
@@ -176,7 +178,8 @@ install = "pip install -e . && pip install pytest"
 test = "python -m pytest -q -p no:cacheprovider --junitxml={junit} {files}"
 
 [sandbox]
-backend = "docker"    # or "local"
+backend = "docker"    # the default; "local" runs everything on this machine, unsandboxed
+# allow_unsafe_local = true   # needed to run agents other than oracle/noop on local
 ```
 
 Scoring reads JUnit XML, so any test runner that writes it works.
@@ -234,18 +237,34 @@ published; the shipped claude agent sets none.
 
 The shipped **claude** agent runs Claude Code headless with your CLAUDE.md,
 plugins, hooks, MCP servers and user settings turned off, and a $1 budget cap
-per task. Locally it uses your existing login. In Docker it needs a token:
-run `claude setup-token` and export `CLAUDE_CODE_OAUTH_TOKEN`.
+per task. In Docker (the default) it needs a token: run `claude setup-token`
+and export `CLAUDE_CODE_OAUTH_TOKEN`. On the local backend it uses your
+existing login, but only with the unsafe-local opt-in (see [Isolation](#isolation)).
 
 ## Isolation
 
-|  | `docker` | `local` (default) |
+|  | `docker` (default) | `local` |
 | --- | --- | --- |
 | Where the agent runs | its own container, as your uid, no capabilities, read-only system files | a temp folder, as you |
 | What it can see | only its workspace, the prompt, its environment and a throwaway home folder | your whole machine, including hindfix's task files and the real fix |
 | Limits | memory, CPUs, processes and disk | none |
 | On timeout | every process stopped; if that fails, the container is paused | the process group is stopped |
-| Use it for | any agent | agents you trust to try honestly |
+| Use it for | any agent | oracle and noop; other agents only with the opt-in, and only ones you trust to try honestly |
+
+If Docker isn't running, commands that need it stop with one line saying so:
+start it (on a Mac with Colima, `colima start`) or choose the local backend.
+
+**The local backend is not a sandbox.** An agent there runs as you: it can read
+and change anything you can, use the network, and read `.hindfix/tasks`, which
+hold the real fixes. So `run` and `all` refuse agents other than the built-in
+oracle and noop on local, whether it comes from `hindfix.toml` or
+`--sandbox local`, unless you opt in with `[sandbox] allow_unsafe_local = true`
+or `--unsafe-local`. With the opt-in, each run prints a warning, and the report
+header warns that those results were not sandboxed and could have read the
+answers. The opt-in does not add any isolation: use it only for agents you
+trust, and don't publish their scores as verified. `validate` and `strength`
+also run on local (the repo is your choice), with a warning that the repo's
+install and test code runs on this machine.
 
 On both backends a patch can't change how tests run: test files and test
 harness files (`conftest.py`, `pytest.ini`, `sitecustomize.py`, …) are dropped

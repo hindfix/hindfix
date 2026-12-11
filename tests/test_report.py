@@ -361,7 +361,9 @@ def test_no_cutoff_report_unchanged(state: Path):
     no_cutoff = [_without_timestamp(p.read_text()) for p in report.write_report(config=_cfg(claude=None))]
     assert plain == no_cutoff
     for text in plain:
-        assert "Training cutoff" not in text and "Warning" not in text and "--after-cutoff is on" not in text
+        # (the fixture's claude results ran on the local backend, so the not-sandboxed warning is expected)
+        assert "Training cutoff" not in text and "may reflect memorised fixes" not in text
+        assert "--after-cutoff is on" not in text
     ctx = report.build_context(Path(".hindfix"))
     assert ctx["cutoff_rows"] == [] and ctx["cutoff_warnings"] == [] and ctx["cutoff_filter_text"] == ""
 
@@ -372,7 +374,7 @@ def test_cutoff_split_counts(state: Path):
     section = _section(md, "Training cutoff")
     rows = [ln for ln in section.splitlines() if ln.startswith("| claude")]
     assert rows == ["| claude | 2026-02-01 | 1/1 (100%) | 0/1 (0%) | 0 |  |"]
-    assert "Warning" not in md  # 1 before, 1 after: not "most"
+    assert "may reflect memorised fixes" not in md  # 1 before, 1 after: not "most"
     assert "| oracle" not in section and "| noop" not in section  # built-ins have no cutoff
     assert _scoreboard_rows(md)["claude"][1] == "1/2 (50%)"  # the scoreboard itself is unchanged
     html = html_path.read_text()

@@ -425,10 +425,14 @@ def parse_cutoff(value: Any, agent: str = "") -> str | None:
 
 @dataclass
 class SandboxConfig:
-    """[sandbox] in hindfix.toml. backend: "local" (default) or "docker".
-    The rest applies to docker only."""
+    """[sandbox] in hindfix.toml. backend: "docker" (default) or "local".
+    allow_unsafe_local applies to local only; the rest to docker only."""
 
-    backend: str = "local"
+    backend: str = "docker"
+    # The local backend runs agents as you, unconfined: they can read your files
+    # (and .hindfix/tasks, which hold the real fixes). `run` refuses agents other
+    # than the built-in oracle and noop there unless this is true (or --unsafe-local).
+    allow_unsafe_local: bool = False
     # "allowlist": no route out except HTTPS to allow_hosts, through a proxy.
     # "bridge": open network. "none": no network at all.
     network: str = "allowlist"
@@ -442,6 +446,8 @@ class SandboxConfig:
 
     def __post_init__(self) -> None:
         parse_size(self.disk_limit, "[sandbox] disk_limit")  # fails fast on a bad value
+        if not isinstance(self.allow_unsafe_local, bool):
+            raise ValueError(f"[sandbox] allow_unsafe_local must be true or false, got {self.allow_unsafe_local!r}")
 
 
 _SIZE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*([kmgt]?)(?:i?b)?", re.IGNORECASE)

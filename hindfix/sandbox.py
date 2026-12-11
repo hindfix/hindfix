@@ -1,8 +1,9 @@
 """Isolation for install, test and agent subprocesses.
 
-All other stages go through this module only. Today there is one backend,
-LocalSandbox (temp directories + per-workspace venvs). A DockerSandbox can be
-added later behind the same interface without touching the other stages.
+All other stages go through this module only. Two backends share one
+interface: DockerSandbox (the default: a container per workspace) and
+LocalSandbox (temp directories + per-workspace venvs on this machine, no
+confinement).
 
 Workspace layout (one temp root per workspace, deleted when done):
 
@@ -601,7 +602,8 @@ class DockerSandbox(Sandbox):
                  allow_hosts: Sequence[str] | None = None, disk_limit: str | int | None = "8g") -> None:
         self.docker = shutil.which("docker")
         if not self.docker:
-            raise RuntimeError("sandbox backend is docker but the docker CLI is not on PATH")
+            raise DockerUnavailable("the docker CLI is not on PATH")
+        self._check_daemon()
         self.python, self.network = python, network
         # network = "allowlist": the container gets no route out but an HTTPS proxy
         # that lets through these hosts only (see netproxy.py)
@@ -625,6 +627,18 @@ class DockerSandbox(Sandbox):
         self._paused = False  # set when processes could not be signalled; see _signal_all
         self._sweep_containers()
         sweep_stale_workspaces()
+
+    def _check_daemon(self) -> None:
+        """Raise DockerUnavailable unless the Docker daemon answers."""
+        try:
+            r = self._docker("version", "--format", "{{.Server.Version}}", timeout=30, check=False)
+        except subprocess.TimeoutExpired:
+            raise DockerUnavailable("the Docker daemon did not answer within 30s") from None
+        except OSError as e:
+            raise DockerUnavailable(f"the docker CLI could not run ({e})") from None
+        if r.returncode != 0 or not r.stdout.strip():
+            why = next((ln.strip() for ln in r.stderr.splitlines() if ln.strip()), "")
+            raise DockerUnavailable("can't reach the Docker daemon" + (f" ({why[:200]})" if why else ""))
 
     def _sweep_containers(self) -> None:
         """Remove containers whose hindfix process died without cleaning up."""
@@ -999,8 +1013,20 @@ class DockerSandbox(Sandbox):
         return e  # host paths; run() maps them to container paths
 
 
+class DockerUnavailable(RuntimeError):
+    """The docker backend was chosen but Docker can't be used. str() is one
+    line that says why and what to do."""
+
+    def __init__(self, why: str) -> None:
+        super().__init__(
+            f"Docker is not available: {why}. Start Docker (e.g. `colima start`) and retry, or run on this "
+            "machine without a sandbox with --sandbox local (agents other than oracle and noop then also "
+            "need --unsafe-local or [sandbox] allow_unsafe_local = true).")
+
+
 def default_sandbox(config=None) -> Sandbox:  # noqa: ANN001 - models.Config (no import cycle)
-    """The backend selected by hindfix.toml [sandbox] backend: "local" (default) or "docker"."""
+    """The backend selected by hindfix.toml [sandbox] backend: "docker" (default) or "local".
+    Raises DockerUnavailable when docker is selected but can't be used."""
     if config is None:
         from .models import load_config
 

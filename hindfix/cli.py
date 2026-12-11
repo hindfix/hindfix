@@ -1,13 +1,16 @@
 """hindfix command line: mine -> validate -> run -> report."""
 from __future__ import annotations
 
-from typing import List, Optional
+import contextlib
+from typing import Iterator, List, Optional
 
 import typer
 
 app = typer.Typer(add_completion=False, no_args_is_help=True, help=__doc__)
 
-SANDBOX_HELP = "Override [sandbox] backend: local or docker."
+SANDBOX_HELP = "Override [sandbox] backend: docker (default) or local (no sandbox)."
+UNSAFE_LOCAL_HELP = ("Allow agents other than oracle/noop on the local backend, where they run unsandboxed "
+                     "as you and can read the real fixes. Same as [sandbox] allow_unsafe_local = true.")
 
 
 def _load_config():
@@ -27,6 +30,19 @@ def _config(sandbox: Optional[str]):
             raise typer.BadParameter("use local or docker", param_hint="--sandbox")
         cfg.sandbox.backend = sandbox
     return cfg
+
+
+@contextlib.contextmanager
+def _sandbox_errors() -> Iterator[None]:
+    """Docker unavailable, or an agent refused on the local backend: one line, exit 2."""
+    from .evaluate import UnsafeLocalRefused
+    from .sandbox import DockerUnavailable
+
+    try:
+        yield
+    except (DockerUnavailable, UnsafeLocalRefused) as e:
+        typer.echo(f"hindfix: {e}", err=True)
+        raise typer.Exit(2) from None
 
 
 @app.command()
@@ -51,7 +67,8 @@ def validate(
     """Keep only tasks whose tests prove the bug existed."""
     from . import validate as validate_mod
 
-    tasks = validate_mod.validate_tasks(limit=limit, config=_config(sandbox))
+    with _sandbox_errors():
+        tasks = validate_mod.validate_tasks(limit=limit, config=_config(sandbox))
     valid = sum(t.status == "valid" for t in tasks)
     typer.echo(f"validated {len(tasks)} tasks: {valid} valid, {len(tasks) - valid} rejected")
 
@@ -100,8 +117,9 @@ def strength(
     from . import strength as strength_mod
 
     try:
-        tasks = strength_mod.measure_tasks(limit=limit, task_ids=task or None, max_variants=max_variants,
-                                           seed=seed, redo=redo, config=_config(sandbox))
+        with _sandbox_errors():
+            tasks = strength_mod.measure_tasks(limit=limit, task_ids=task or None, max_variants=max_variants,
+                                               seed=seed, redo=redo, config=_config(sandbox))
     except strength_mod.UnknownTask as e:
         raise typer.BadParameter(str(e), param_hint="--task") from None
     typer.echo(f"measured {len(tasks)} tasks")
@@ -114,13 +132,16 @@ def run(
     task: Optional[List[str]] = typer.Option(None, "--task", help="Only these task ids (repeatable); overrides --limit."),
     hints: bool = typer.Option(False, "--hints", help="Also list the hidden tests and the code names they use (scored as <agent>+hints)."),
     sandbox: Optional[str] = typer.Option(None, "--sandbox", help=SANDBOX_HELP),
+    unsafe_local: bool = typer.Option(False, "--unsafe-local", help=UNSAFE_LOCAL_HELP),
 ) -> None:
     """Run agents on valid tasks and score them."""
     from . import evaluate
 
     cfg = _config(sandbox)
     typer.echo(f"sandbox: {cfg.sandbox.backend}")
-    run_dir = evaluate.run_agents(agent, limit=limit, config=cfg, task_ids=task or None, hints=hints)
+    with _sandbox_errors():
+        run_dir = evaluate.run_agents(agent, limit=limit, config=cfg, task_ids=task or None, hints=hints,
+                                      unsafe_local=unsafe_local)
     typer.echo(f"results in {run_dir}/results.jsonl")
 
 
@@ -158,13 +179,19 @@ def all_(
     keyword_filter: bool = typer.Option(True, "--keyword-filter/--no-keyword-filter"),
     sandbox: Optional[str] = typer.Option(None, "--sandbox", help=SANDBOX_HELP),
     describe_: bool = typer.Option(False, "--describe", help="Run `describe` after validate (GitHub lookups, AI rewrites)."),
+    unsafe_local: bool = typer.Option(False, "--unsafe-local", help=UNSAFE_LOCAL_HELP),
 ) -> None:
     """mine, validate, (describe,) run and report in order."""
+    from . import evaluate
+
+    cfg = _config(sandbox)  # refuse before mining, not after validating
+    with _sandbox_errors():
+        evaluate.check_local_agents(agent, cfg.sandbox.backend, unsafe_local or cfg.sandbox.allow_unsafe_local)
     mine(repo, max_commits=max_commits, since=since, keyword_filter=keyword_filter)
     validate(limit=limit, sandbox=sandbox)
     if describe_:
         describe(limit=limit, task=None, no_issues=False, no_rewrite=False, force=False)
-    run(agent=agent, limit=limit, task=None, hints=False, sandbox=sandbox)
+    run(agent=agent, limit=limit, task=None, hints=False, sandbox=sandbox, unsafe_local=unsafe_local)
     report(after_cutoff=False, weak_below=0.8, drop_weak=False)
 
 

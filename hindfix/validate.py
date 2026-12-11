@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import shlex
 import subprocess
+import sys
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -225,6 +226,14 @@ def _exists_at(repo: Path, commit: str, path: str) -> bool:
     ).returncode == 0
 
 
+def warn_if_local(sb: Sandbox) -> None:
+    """validate and strength run the repo's own install and test code; on the
+    local backend that happens on this machine, as you."""
+    if sb.name == "local":
+        print("hindfix: warning: local backend: the repo's install and test code runs on this machine, as you, "
+              "unsandboxed (use the docker backend to contain it).", file=sys.stderr, flush=True)
+
+
 def validate_tasks(limit: int | None = None, config: Config | None = None, sb: Sandbox | None = None) -> list[Task]:
     """Validate candidates newest first. With `limit`, stop once that many
     tasks are valid (tasks already valid from an earlier run count)."""
@@ -232,6 +241,7 @@ def validate_tasks(limit: int | None = None, config: Config | None = None, sb: S
     meta = models.RepoMeta.load()
     repo = Path(meta.path)
     sb = sb or default_sandbox(cfg)
+    warn_if_local(sb)
     already_valid = len(models.load_tasks(STATUS_VALID))
     done: list[Task] = []
     for task in models.load_tasks(models.STATUS_CANDIDATE):
