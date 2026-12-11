@@ -73,12 +73,13 @@ your own runs on your own machine or CI; don't put it in a shared service.
 
 ### Python: tomlkit
 
-Claude Code with Sonnet and with Haiku on
-[tomlkit](https://github.com/python-poetry/tomlkit), 30 bug fixes from its
-history, in Docker behind the network allowlist:
+Claude Code (Sonnet and Haiku) and OpenAI's Codex CLI (GPT-6.1 Terra, with a
+ChatGPT login) on [tomlkit](https://github.com/python-poetry/tomlkit), 30 bug
+fixes from its history, in Docker behind the network allowlist:
 
 | Agent | Bug report it was given | Resolved | Strong tests only | Cost | Median time |
 | --- | --- | ---: | ---: | ---: | ---: |
+| codex (GPT-6.1 Terra) | symptom-only description (`describe`) | **24/30 (80%)** | 6/10 (60%) | ~$0.69 est. | 33.9 s |
 | claude (Sonnet) | symptom-only description (`describe`) | **21/30 (70%)** | 6/10 (60%) | $1.62 | 18.5 s |
 | haiku (Haiku) | symptom-only description (`describe`) | **21/30 (70%)** | 5/10 (50%) | $0.22 | 36.4 s |
 | claude (Sonnet) | the fix's commit message (two runs) | 26/30 and 27/30 (90%) | | | |
@@ -94,6 +95,12 @@ What the extra checks showed:
   have tests that reject at least 80% of deliberately broken versions of the
   real fix (19 weak, 1 unmeasured). 14 of Claude's 21 passes are on weak tasks,
   so the report marks them unverified; on the 10 strong tasks it fixed 6.
+- **Codex scored highest, but only on weak tests.** It fixed 24/30, three more
+  than Sonnet, yet on the 10 tasks with strong tests the two tie at 6/10:
+  17 of its 24 passes are unverified. It did best on reports rewritten from
+  GitHub issues (13/16, against Sonnet's 9/16). Its cost is estimated from
+  tokens at OpenAI's API price for the model (`price`); Claude Code reports
+  its own.
 - **The cheaper model tied.** Haiku fixed 21/30 too, at about a seventh of
   Sonnet's cost (API prices), though it took twice as long per task. They
   solved 19 of the same bugs and 2 different ones each; on the strong tasks
