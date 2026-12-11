@@ -33,8 +33,10 @@ def _pip_cache(tmp_path, monkeypatch):
 # ---------------------------------------------------------------- run
 
 
-def test_default_sandbox_is_local():
-    assert isinstance(default_sandbox(), LocalSandbox)
+def test_local_backend_selects_local_sandbox():
+    from hindfix.models import Config, SandboxConfig
+
+    assert isinstance(default_sandbox(Config(sandbox=SandboxConfig(backend="local"))), LocalSandbox)
 
 
 def test_run_captures_output_and_exit_code(sb, tmp_path):

@@ -9,7 +9,7 @@ import pytest
 from hindfix import models
 from hindfix.evaluate import run_agents
 from hindfix.mine import mine_repo
-from hindfix.models import AgentConfig, Config, RepoConfig
+from hindfix.models import AgentConfig, Config, RepoConfig, SandboxConfig
 from hindfix.validate import validate_tasks
 
 FORCE_PASS = '''import pytest
@@ -72,8 +72,10 @@ def results(tmp_path_factory):
     os.chdir(work)
     try:
         mine_repo(str(toy))
-        validate_tasks()
-        cfg = Config(repo=RepoConfig(), agents={n: AgentConfig(name=n, cmd=c, timeout_s=120) for n, c in AGENTS.items()})
+        local = SandboxConfig(backend="local", allow_unsafe_local=True)  # local on purpose: these agents probe the host
+        cfg = Config(repo=RepoConfig(), agents={n: AgentConfig(name=n, cmd=c, timeout_s=120) for n, c in AGENTS.items()},
+                     sandbox=local)
+        validate_tasks(config=cfg)
         run_dir = run_agents(list(AGENTS), config=cfg)
         yield {r.agent: r for r in models.load_results(run_dir)}
     finally:

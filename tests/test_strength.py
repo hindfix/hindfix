@@ -9,6 +9,8 @@ from hindfix.models import JAVASCRIPT, PYTHON, Task
 from hindfix.strength import SourceFile, all_variants, line_mutations, measure_tasks, pick_variants
 from hindfix.validate import validate_tasks
 
+LOCAL = models.Config(sandbox=models.SandboxConfig(backend="local"))  # these tests intend the local backend
+
 # ---------------------------------------------------------------- variant generation (no sandbox)
 
 
@@ -103,9 +105,9 @@ def strength_repo(tmp_path: Path):
 def test_strength_strong_and_weak_tasks(strength_repo, workdir):
     path, shas = strength_repo
     mine_repo(str(path))
-    assert {t.status for t in validate_tasks()} == {"valid"}
+    assert {t.status for t in validate_tasks(config=LOCAL)} == {"valid"}
 
-    measured = {t.fix_commit: t for t in measure_tasks(max_variants=10)}
+    measured = {t.fix_commit: t for t in measure_tasks(max_variants=10, config=LOCAL)}
     strong = measured[shas["strong"]].test_strength
     assert "error" not in strong
     assert strong["total"] == 6
@@ -122,7 +124,7 @@ def test_strength_strong_and_weak_tasks(strength_repo, workdir):
     # persisted on the task files; already-measured tasks are skipped next time
     saved = {t.fix_commit: t.test_strength for t in models.load_tasks()}
     assert saved[shas["weak"]]["caught"] == 2
-    assert measure_tasks() == []
+    assert measure_tasks(config=LOCAL) == []
     log_dir = models.validation_logs_dir() / measured[shas["weak"]].task_id / "strength"
     assert (log_dir / "control_install.log").exists() and (log_dir / "v01_test.log").exists()
 
@@ -130,11 +132,11 @@ def test_strength_strong_and_weak_tasks(strength_repo, workdir):
 def test_strength_install_failure_counts_as_caught(strength_repo, workdir):
     path, shas = strength_repo
     mine_repo(str(path))
-    validate_tasks()
+    validate_tasks(config=LOCAL)
     weak_id = models.make_task_id("grade", shas["weak"])
     # an install that breaks whenever below() is not inclusive
     install = "grep -q 'x <= hi' toygrade/bounds.py && pip install -e . && pip install pytest"
-    cfg = models.Config(repo=models.RepoConfig(install=install))
+    cfg = models.Config(repo=models.RepoConfig(install=install), sandbox=LOCAL.sandbox)
     (task,) = measure_tasks(task_ids=[weak_id], config=cfg)
     s = task.test_strength
     reasons = {v["desc"]: (v["caught"], v["reason"]) for v in s["variants"]}

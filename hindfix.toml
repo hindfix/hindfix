@@ -14,11 +14,16 @@ test = "python -m pytest -q -p no:cacheprovider --junitxml={junit} {files}"
 install_timeout_s = 600
 test_timeout_s = 600
 
-# Where commands run. "local" (default): temp dirs on this machine, same user.
-# "docker": one container per workspace (needs a running Docker, e.g. `colima
-# start`); the agent sees only /workspace, /task, /venv and a temp HOME.
+# Where commands run. "docker" (default): one container per workspace (needs a
+# running Docker, e.g. `colima start`); the agent sees only /workspace, /task,
+# /venv and a temp HOME.
+# "local": temp dirs on this machine, as you, NOT sandboxed: an agent can read
+# your files, including .hindfix/tasks (the real fixes). `run` refuses agents
+# other than oracle/noop there unless allow_unsafe_local = true (or
+# --unsafe-local); validate and strength warn that repo code runs on this machine.
 [sandbox]
-backend = "local"
+backend = "docker"
+# allow_unsafe_local = false
 # docker only:
 # allowlist (default): no way out except HTTPS, via a proxy, to the hosts of
 # the phase that runs: install_hosts while installing, the agent's hosts while
@@ -82,10 +87,10 @@ timeout_s = 180
 # env = ["MY_AGENT_API_KEY"]
 # cutoff = "2026-03-01"
 
-# Claude Code, headless. Local backend: uses the subscription login on this
-# machine (home = "host"). Docker backend: the login can't be reached in the
+# Claude Code, headless. Docker backend: the login can't be reached in the
 # container; run `claude setup-token` once and export CLAUDE_CODE_OAUTH_TOKEN
-# (passed through below). The CLI comes from Anthropic's signed apt repo.
+# (passed through below). Local backend (only with allow_unsafe_local /
+# --unsafe-local): uses the subscription login on this machine (home = "host"). The CLI comes from Anthropic's signed apt repo.
 # Flags checked against claude 2.1.341 --help and code.claude.com docs:
 #   --safe-mode                 no CLAUDE.md, skills, plugins, hooks, MCP; auth still works
 #   --setting-sources local     ignore your user ~/.claude/settings.json (permissions, effort)

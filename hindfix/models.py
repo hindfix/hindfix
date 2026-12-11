@@ -438,10 +438,14 @@ def parse_cutoff(value: Any, agent: str = "") -> str | None:
 
 @dataclass
 class SandboxConfig:
-    """[sandbox] in hindfix.toml. backend: "local" (default) or "docker".
-    The rest applies to docker only."""
+    """[sandbox] in hindfix.toml. backend: "docker" (default) or "local".
+    allow_unsafe_local applies to local only; the rest to docker only."""
 
-    backend: str = "local"
+    backend: str = "docker"
+    # The local backend runs agents as you, unconfined: they can read your files
+    # (and .hindfix/tasks, which hold the real fixes). `run` refuses agents other
+    # than the built-in oracle and noop there unless this is true (or --unsafe-local).
+    allow_unsafe_local: bool = False
     # "allowlist": no route out except HTTPS to the current phase's hosts,
     # through a proxy (see sandbox.phase_hosts). "bridge": open network.
     # "none": no network at all.
@@ -474,6 +478,8 @@ class SandboxConfig:
             legacy if legacy is not None else list(DEFAULT_INSTALL_HOSTS))
         self.agent_hosts = agent if agent is not None else (
             legacy if legacy is not None else list(DEFAULT_AGENT_HOSTS))
+        if not isinstance(self.allow_unsafe_local, bool):
+            raise ValueError(f"[sandbox] allow_unsafe_local must be true or false, got {self.allow_unsafe_local!r}")
 
 
 _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"

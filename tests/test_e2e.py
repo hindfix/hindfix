@@ -12,14 +12,16 @@ from hindfix import models
 from hindfix.agents import parse_metrics
 from hindfix.evaluate import run_agents
 from hindfix.mine import mine_repo
-from hindfix.models import AgentConfig, Config, RepoConfig
+from hindfix.models import AgentConfig, Config, RepoConfig, SandboxConfig
 from hindfix.validate import validate_tasks
 
 FAKE = Path(__file__).with_name("fake_agent.py")
 
 
 def config(**agents: AgentConfig) -> Config:
-    return Config(repo=RepoConfig(), agents=dict(agents))
+    """Local backend on purpose (fast, no Docker), with the opt-in for fake agents."""
+    return Config(repo=RepoConfig(), agents=dict(agents),
+                  sandbox=SandboxConfig(backend="local", allow_unsafe_local=True))
 
 
 def fake(mode: str = "fix", timeout_s: int = 120, **kw) -> AgentConfig:
@@ -31,7 +33,7 @@ def validated(toy, workdir):
     """Toy repo mined and validated: one valid task (the clamp fix)."""
     path, shas = toy
     mine_repo(str(path))
-    validate_tasks()
+    validate_tasks(config=config())
     valid = models.load_tasks(models.STATUS_VALID)
     assert [t.fix_commit for t in valid] == [shas["real_fix"]]
     return valid[0]

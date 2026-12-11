@@ -12,12 +12,13 @@ Per task and agent:
 """
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
 from . import models
-from .agents import Agent, AgentOutcome, format_run, get_agent, render_prompt
+from .agents import BUILTIN, Agent, AgentOutcome, format_run, get_agent, render_prompt
 from .hints import build_hints, render_hints_prompt
 from .models import Config, LanguageProfile, RepoConfig, Result, Task, run_artifact_name
 from .sandbox import (
@@ -243,6 +244,28 @@ def run_one(
     return result
 
 
+class UnsafeLocalRefused(RuntimeError):
+    """An agent other than oracle/noop would run on the local backend without
+    the explicit opt-in. str() is one line that says why and how to opt in."""
+
+
+def check_local_agents(agent_names: list[str], backend: str, allowed: bool) -> list[str]:
+    """Gate for the local backend, which runs agents as the invoking user with
+    no confinement: they can read anything you can, including .hindfix/tasks
+    (the real fixes). Returns the non-builtin agents that will run unsandboxed
+    (empty on docker, or when only oracle/noop run). Raises UnsafeLocalRefused
+    unless `allowed` ([sandbox] allow_unsafe_local or --unsafe-local)."""
+    if backend not in ("local", ""):
+        return []
+    unsafe = list(dict.fromkeys(n for n in agent_names if n not in BUILTIN))
+    if unsafe and not allowed:
+        raise UnsafeLocalRefused(
+            f"refusing to run {', '.join(unsafe)} on the local backend: there it runs unsandboxed as you, "
+            "with your files, network and .hindfix/tasks (the real fixes) in reach. Use the docker backend "
+            "(the default), or opt in with --unsafe-local or [sandbox] allow_unsafe_local = true.")
+    return unsafe
+
+
 def new_run_id() -> str:
     return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
@@ -254,15 +277,25 @@ def run_agents(
     sb: Sandbox | None = None,
     task_ids: list[str] | None = None,
     hints: bool = False,
+    unsafe_local: bool = False,
 ) -> Path:
     """Run each agent on up to `limit` valid tasks (newest first). Results are
-    appended to results.jsonl as they finish, so a stopped run keeps its progress."""
+    appended to results.jsonl as they finish, so a stopped run keeps its progress.
+    On the local backend, agents other than oracle/noop need `unsafe_local` or
+    [sandbox] allow_unsafe_local (see check_local_agents)."""
     config = config or models.load_config()
     agents = [get_agent(n, config) for n in agent_names]  # fail fast on unknown names
     if hints and config.repo.profile.name != "python":
         # hints read Python source (ast) and pytest test ids; elsewhere they would be empty or wrong
         raise ValueError(f"--hints supports Python repos only, not {config.repo.profile.name}")
+    backend = sb.name if sb is not None else config.sandbox.backend
+    unsafe = check_local_agents([a.name for a in agents], backend,
+                                unsafe_local or config.sandbox.allow_unsafe_local)
     sb = sb or default_sandbox(config)
+    if unsafe:
+        print(f"hindfix: WARNING: {', '.join(unsafe)} will run on the local backend, NOT sandboxed: as you, "
+              "with full access to your files and network, including .hindfix/tasks (the real fixes).",
+              file=sys.stderr, flush=True)
     repo = Path(models.RepoMeta.load().path)
     valid = models.load_tasks(models.STATUS_VALID)
     if task_ids:

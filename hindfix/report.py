@@ -75,6 +75,25 @@ SANDBOX_DOCKER = (
 )
 
 
+def _is_builtin(agent: str) -> bool:
+    """oracle and noop, also as oracle+hints / noop+hints."""
+    return agent.split("+", 1)[0] in BUILTIN_AGENTS
+
+
+def _local_warning(history: dict) -> str:
+    """Header warning when any agent under test (not oracle/noop) has a result
+    in the report that ran on the local backend; "" otherwise. Results written
+    before the sandbox field existed read as local."""
+    local = sorted({r.agent for hits in history.values() for _, r in hits
+                    if r.sandbox != "docker" and not _is_builtin(r.agent)})
+    if not local:
+        return ""
+    it = "it" if len(local) == 1 else "they"
+    return (f"{', '.join(local)} ran on the local backend, NOT sandboxed: as the invoking user, with access "
+            f"to the whole disk, so {it} could have read the answer files (.hindfix/tasks hold the real fixes). "
+            "Treat these scores as unverified; rerun on the docker backend.")
+
+
 def _with_sandbox_caveat(caveats: list, backends: set[str]) -> list:
     if backends == {"docker"}:
         text = SANDBOX_DOCKER
@@ -646,7 +665,9 @@ def build_context(out_dir: Path, cutoffs: dict[str, str] | None = None, after_cu
         "filters": {"after_cutoff": after_cutoff, "drop_weak": drop_weak, "weak_below": weak_below,
                     "cutoff_threshold": cutoff_filter["threshold"] if cutoff_filter else None},
         "empty_message": empty_message,
-        "caveats": _with_sandbox_caveat(_with_statement_caveat(CAVEATS, reported),{r.sandbox for _, r in latest.values() if r.agent not in BUILTIN_AGENTS}),
+        "caveats": _with_sandbox_caveat(_with_statement_caveat(CAVEATS, reported),
+                                        {r.sandbox for _, r in latest.values() if not _is_builtin(r.agent)}),
+        "local_warning": _local_warning(history),
     }
 
 
@@ -700,6 +721,8 @@ def _md_strength_section(ctx: dict) -> list[str]:
 
 def render_markdown(ctx: dict) -> str:
     L: list[str] = [f"# hindfix report: {_md(ctx['repo'])}", "", f"**{_md(ctx['headline'])}**", ""]
+    if ctx.get("local_warning"):
+        L += [f"> **Warning: not sandboxed.** {_md(ctx['local_warning'])}", ""]
     if ctx["harness"]:
         h = ctx["harness"]
         parts = ", ".join(f"{n} {f}" + ("" if ok else f" ({e})") for n, f, ok, e in h["checks"])
