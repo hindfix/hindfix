@@ -29,6 +29,13 @@ times. About $1.60 a run at API prices, median 15 seconds a task. The HTML
 report has the standings, a task-by-task grid with each patch and log, and the
 caveats.
 
+How much those 27 passes prove depends on the tests: `hindfix strength`
+found that only 10 of the 30 tasks have tests that catch at least 80% of
+deliberately broken versions of the real fix; 19 are weak and 1 couldn't be
+measured. The report marks passes on weak tasks as unverified (see
+[Test strength](#test-strength-optional)). A rerun with symptom-only task
+descriptions is in progress.
+
 ## How it works
 
 ```
@@ -205,7 +212,8 @@ Run them on the docker backend: it uses a `node:<node>-slim` image with corepack
 enabled, so pnpm and yarn install the version the repo's `packageManager` field
 pins. Vitest writes JUnit built in; for Jest, add `jest-junit` in the install
 command. Tested on [unjs/ufo](https://github.com/unjs/ufo): 10 valid tasks,
-oracle 10/10, noop 0/10. Its config:
+oracle 10/10, noop 0/10, and Claude Code (Sonnet) resolved 9/10 in Docker behind
+the network allowlist (about 10 seconds and $0.03 a task). Its config:
 
 ```toml
 [repo]
@@ -339,6 +347,10 @@ your CI (GitHub Actions)                    dashboard
 | Docker isolation | done |
 | Python repos | done |
 | JavaScript and TypeScript repos | done |
+| Symptom-only task descriptions (`describe`) | done ([#18](../../issues/18)) |
+| Score split at each model's training cutoff | done ([#20](../../issues/20)) |
+| Test strength per task, unverified passes | done ([#21](../../issues/21)) |
+| CI building blocks: `HINDFIX_STATE_DIR`, `report --json`, exit 3 on broken controls | done ([#13](../../issues/13)) |
 | GitHub Action runner | planned ([#13](../../issues/13)) |
 | Hosted dashboard with history and alerts | planned ([#14](../../issues/14)) |
 
