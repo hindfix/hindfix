@@ -99,6 +99,7 @@ class SideOutcome:
 def install(sb: Sandbox, ws: Workspace, cfg: RepoConfig, log: "Log") -> dict[str, str]:
     """Create the venv and run the install command. Returns the env to reuse.
     Raises SideFailed(install_failed | timeout)."""
+    sb.set_phase(ws, "install")  # docker allowlist: the package registries only
     if cfg.profile.env_setup == "venv":
         r = sb.create_venv(ws, cfg.python)
         log.add("venv", r)
@@ -121,6 +122,7 @@ def install(sb: Sandbox, ws: Workspace, cfg: RepoConfig, log: "Log") -> dict[str
 def run_tests(
     sb: Sandbox, ws: Workspace, env: dict[str, str], cfg: RepoConfig, files: list[str], log: "Log", label: str
 ) -> dict[str, str]:
+    sb.set_phase(ws, "tests")  # docker allowlist: no network at all
     junit = ws.task_dir / f"junit-{label}.xml"
     junit.unlink(missing_ok=True)
     r = sb.run(build_test_command(cfg.test, junit, files), ws.workspace, env, timeout=cfg.test_timeout_s)

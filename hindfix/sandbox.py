@@ -111,6 +111,14 @@ class Sandbox(abc.ABC):
         """Kill every process still running for `ws` (after the agent phase)."""
         return reap_workspace(ws)
 
+    def set_phase(self, ws: Workspace, phase: str, hosts: Sequence[str] | None = None,
+                  registries: bool = False) -> None:
+        """Tell the sandbox what runs next in `ws` (one of PHASES), so it can
+        give it only the network that needs (see phase_hosts). `hosts` and
+        `registries` apply to the agent phase only. Call it between commands,
+        never while one runs. The local backend has no network control."""
+        _check_phase(phase)
+
     @abc.abstractmethod
     def workspace(self, image_setup: Sequence[str] = (), trusted: bool = False) -> contextlib.AbstractContextManager[Workspace]:
         """Context manager: create a fresh workspace root (layout above) and
@@ -145,6 +153,39 @@ class Sandbox(abc.ABC):
         - each name in `passthrough` copied from os.environ if set
         - `extra` applied last
         Nothing else from os.environ."""
+
+
+# ---------------------------------------------------------------- network phases
+#
+# What runs in a workspace, in order: install (venv + install command), then
+# in an agent workspace the agent, or in a test workspace the tests. On the
+# docker backend with network = "allowlist" each phase gets its own hosts.
+
+PHASES = ("install", "agent", "tests")
+
+
+def _check_phase(phase: str) -> None:
+    if phase not in PHASES:
+        raise ValueError(f"unknown sandbox phase {phase!r}; known: {', '.join(PHASES)}")
+
+
+def phase_hosts(phase: str, install_hosts: Sequence[str], agent_hosts: Sequence[str],
+                agent_override: Sequence[str] | None = None, registries: bool = False) -> list[str]:
+    """The hosts a phase may reach through the allowlist proxy:
+    - install: install_hosts (the package registries)
+    - agent: the agent's own allow_hosts, else agent_hosts (the model API);
+      plus install_hosts when the agent opted in with `registries`
+    - tests: nothing"""
+    _check_phase(phase)
+    if phase == "install":
+        hosts = list(install_hosts)
+    elif phase == "agent":
+        hosts = list(agent_hosts if agent_override is None else agent_override)
+        if registries:
+            hosts += install_hosts
+    else:
+        hosts = []
+    return list(dict.fromkeys(hosts))
 
 
 # ---------------------------------------------------------------- git tree helpers
@@ -598,18 +639,29 @@ class DockerSandbox(Sandbox):
 
     def __init__(self, python: str = "3.12", network: str = "allowlist", memory: str | None = "3g",
                  cpus: float | None = 2.0, pids_limit: int | None = 2048, node: str | None = None,
-                 allow_hosts: Sequence[str] | None = None, disk_limit: str | int | None = "8g") -> None:
+                 allow_hosts: Sequence[str] | None = None, disk_limit: str | int | None = "8g",
+                 install_hosts: Sequence[str] | None = None, agent_hosts: Sequence[str] | None = None) -> None:
         self.docker = shutil.which("docker")
         if not self.docker:
             raise RuntimeError("sandbox backend is docker but the docker CLI is not on PATH")
+        if network not in ("allowlist", "bridge", "none"):
+            raise ValueError(f"unknown [sandbox] network {network!r}: use allowlist, bridge or none")
         self.python, self.network = python, network
         # network = "allowlist": the container gets no route out but an HTTPS proxy
-        # that lets through these hosts only (see netproxy.py)
-        from .netproxy import DEFAULT_ALLOW_HOSTS
+        # that lets through the current phase's hosts only (see netproxy.py,
+        # phase_hosts). Same defaults and legacy allow_hosts mapping as [sandbox].
+        from .models import SandboxConfig
 
-        self.allow_hosts = list(DEFAULT_ALLOW_HOSTS if allow_hosts is None else allow_hosts)
+        hosts = SandboxConfig(allow_hosts=None if allow_hosts is None else list(allow_hosts),
+                              install_hosts=None if install_hosts is None else list(install_hosts),
+                              agent_hosts=None if agent_hosts is None else list(agent_hosts))
+        self.install_hosts, self.agent_hosts = hosts.install_hosts, hosts.agent_hosts
         self._proxy: str | None = None
         self._net: str | None = None
+        self._gen = 0  # the proxy's phase generation; see set_phase
+        self._proxy_code = ""
+        self.phase: str | None = None  # None until the first set_phase: nothing allowed
+        self._offline = False  # the container is disconnected from its network (tests phase)
         self.node = node  # set for JavaScript repos: the image is node:<node>-slim based
         self.memory, self.cpus, self.pids_limit = memory, cpus, pids_limit
         from .models import parse_size
@@ -659,12 +711,12 @@ class DockerSandbox(Sandbox):
         self._docker("network", "create", "--internal", *labels, self._net, timeout=60)
         name = f"hindfix-proxy-{token[:12]}"
         code = (Path(__file__).parent / "netproxy.py").read_text()
+        # it starts with nothing allowed; set_phase opens what each phase needs
         self._docker("run", "-d", "--rm", "--name", name, *labels, "--network", "bridge",
                      "--user", "65534:65534", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                      "--read-only", "--memory", "256m", "--pids-limit", "256",
-                     "-e", "HINDFIX_ALLOW_HOSTS=" + ",".join(self.allow_hosts),
                      "--entrypoint", "python3", image, "-c", code, timeout=120)
-        self._proxy = name
+        self._proxy, self._proxy_code, self._gen = name, code, 0
         self._docker("network", "connect", self._net, name, timeout=60)
         ip = self._docker("inspect", "-f", '{{(index .NetworkSettings.Networks "%s").IPAddress}}' % self._net,
                           name, timeout=30).stdout.strip()
@@ -677,15 +729,62 @@ class DockerSandbox(Sandbox):
             time.sleep(0.2)
         return f"http://{ip}:3128"
 
+    def set_phase(self, ws: Workspace, phase: str, hosts: Sequence[str] | None = None,
+                  registries: bool = False) -> None:
+        """network = "allowlist": switch the proxy to this phase's hosts (it
+        drops every open connection first and confirms), and for the tests
+        phase also take the container off its network, so it has nothing but
+        loopback. Raises if the switch can't be confirmed: the workspace must
+        not go on with the previous phase's hosts."""
+        _check_phase(phase)
+        if self.network != "allowlist" or not self._container or not self._proxy:
+            self.phase = phase  # bridge / none: the same network throughout, as configured
+            return
+        allow = phase_hosts(phase, self.install_hosts, self.agent_hosts, hosts, registries)
+        from .models import parse_hosts
+
+        allow = parse_hosts(allow, f"{phase} hosts") or []  # only names reach the proxy's command line
+        self._gen += 1
+        r = self._docker("exec", self._proxy, "python3", "-c", self._proxy_code, "control", str(self._gen),
+                         phase, ",".join(allow) or "-", timeout=30, check=False)
+        if r.returncode != 0 or not r.stdout.startswith(f"OK {self._gen} "):
+            raise RuntimeError(f"allowlist proxy did not switch to the {phase} phase: "
+                               + (r.stdout + r.stderr).strip()[-500:])
+        if phase == "tests" and not self._offline:
+            self._docker("network", "disconnect", "--force", self._net, self._container, timeout=60)
+            self._offline = True
+        elif phase != "tests" and self._offline:
+            self._docker("network", "connect", self._net, self._container, timeout=60)
+            self._offline = False
+        self.phase = phase
+
+    # where each phase's allowlist is set, for the blocked-access note
+    _PHASE_KEYS = {
+        "start": "nothing is allowed before the first phase",
+        "install": "[sandbox] install_hosts",
+        "agent": "the agent's allow_hosts in [agents.<name>], or [sandbox] agent_hosts",
+        "tests": "tests get no network",
+    }
+
+    def blocked(self) -> dict[str, list[str]]:
+        """What the open workspace's proxy refused so far, by phase."""
+        if not self._proxy:
+            return {}
+        logs = self._docker("logs", self._proxy, timeout=30, check=False).stdout
+        out: dict[str, set[str]] = {}
+        for ln in logs.splitlines():
+            parts = ln.split(" ", 2)
+            if parts[0] == "DENY" and len(parts) == 3:
+                out.setdefault(parts[1], set()).add(parts[2])
+        return {p: sorted(v) for p, v in out.items()}
+
     def _stop_proxy(self) -> None:
         if self._proxy:
             with contextlib.suppress(Exception):
-                logs = self._docker("logs", self._proxy, timeout=30, check=False).stdout
-                denied = sorted({ln.split(" ", 1)[1] for ln in logs.splitlines() if ln.startswith("DENY ")})
-                if denied:
-                    print("hindfix: blocked network access to " + ", ".join(denied[:10])
+                for phase, denied in self.blocked().items():
+                    print(f"hindfix: blocked network access during {phase}: " + ", ".join(denied[:10])
                           + ("" if len(denied) <= 10 else f" and {len(denied) - 10} more")
-                          + ' (add a host to [sandbox] allow_hosts if the agent needs it)', file=sys.stderr)
+                          + f" ({self._PHASE_KEYS.get(phase, 'see [sandbox] in hindfix.toml')})", file=sys.stderr)
             with contextlib.suppress(Exception):
                 self._docker("rm", "-f", self._proxy, timeout=60, check=False)
             self._proxy = None
@@ -939,6 +1038,7 @@ class DockerSandbox(Sandbox):
                     self._docker("rm", "-f", self._container, timeout=60, check=False)
             self._stop_proxy()
             self._container = None
+            self.phase, self._offline = None, False
             self._paused = False
             self._maps = []
             self._root = None
@@ -1011,7 +1111,8 @@ def default_sandbox(config=None) -> Sandbox:  # noqa: ANN001 - models.Config (no
         if sc.network not in ("allowlist", "bridge", "none"):
             raise ValueError(f"unknown [sandbox] network {sc.network!r}: use allowlist, bridge or none")
         return DockerSandbox(python=config.repo.python, network=sc.network, memory=sc.memory,
-                             cpus=sc.cpus, pids_limit=sc.pids_limit, node=node, allow_hosts=sc.allow_hosts,
+                             cpus=sc.cpus, pids_limit=sc.pids_limit, node=node,
+                             install_hosts=sc.install_hosts, agent_hosts=sc.agent_hosts,
                              disk_limit=sc.disk_limit)
     if sc is not None and sc.backend not in ("local", ""):
         raise ValueError(f"unknown sandbox backend {sc.backend!r}: use local or docker")
