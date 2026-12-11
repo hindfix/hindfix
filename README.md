@@ -88,15 +88,9 @@ Docker behind the network allowlist, at about 10 seconds and $0.03 a task.
 
 ## How it works
 
-```mermaid
-flowchart LR
-  M[mine<br/>past fixes with tests] --> V[validate<br/>test fails before, passes after]
-  V --> D[describe<br/>symptom-only bug report]
-  D --> R[run<br/>agent fixes the bug in a sandbox]
-  R --> S[report<br/>scores, patches, logs]
-  V -.-> T[strength<br/>how strong is each test?]
-  T -.-> S
-```
+<p align="center">
+  <img src="docs/pipeline.svg" width="860" alt="hindfix pipeline: mine, validate, describe, run, report; strength (optional) feeds the report">
+</p>
 
 | Stage | What it does |
 | --- | --- |
