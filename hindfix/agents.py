@@ -178,6 +178,17 @@ def parse_metrics(stdout: str) -> dict[str, Any]:
         # prefer a final "result" object (claude -p json / stream-json)
         result = next((o for o in reversed(objs) if o.get("type") == "result"), objs[-1] if objs else {})
         m: dict[str, Any] = {}
+        # codex exec --json: no result object; one turn.completed event per turn
+        # with usage {input_tokens, cached_input_tokens, output_tokens, ...}.
+        # cached/reasoning counts are subsets of input/output, so not added again.
+        turns = [o for o in objs if o.get("type") == "turn.completed" and isinstance(o.get("usage"), dict)]
+        if turns and result.get("type") != "result":
+            m["turns"] = len(turns)
+            m["tokens"] = sum(
+                t["usage"].get(k, 0) for t in turns for k in ("input_tokens", "output_tokens")
+                if isinstance(t["usage"].get(k, 0), int)
+            )
+            return m
         for key in ("total_cost_usd", "cost_usd", "cost"):
             if isinstance(result.get(key), (int, float)):
                 m["cost_usd"] = float(result[key])
@@ -199,6 +210,11 @@ def parse_metrics(stdout: str) -> dict[str, Any]:
             parts = [v for k, v in usage.items() if k.endswith("_tokens") and isinstance(v, int)]
             if parts:
                 m["tokens"] = sum(parts)
+        elif isinstance(result.get("stats"), dict) and isinstance(result["stats"].get("total_tokens"), int):
+            # gemini --output-format stream-json: result event, stats.total_tokens
+            m["tokens"] = result["stats"]["total_tokens"]
+            if isinstance(result["stats"].get("models"), dict):
+                m["models"] = sorted(result["stats"]["models"])
         elif isinstance(result.get("tokens"), int):
             m["tokens"] = result["tokens"]
         if "is_error" in result:

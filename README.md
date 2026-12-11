@@ -320,6 +320,28 @@ per task. In Docker (the default) it needs a token: run `claude setup-token`
 and export `CLAUDE_CODE_OAUTH_TOKEN`. On the local backend it uses your
 existing login, but only with the unsafe-local opt-in (see [Isolation](#isolation)).
 
+### Other agents (Codex CLI, Gemini CLI)
+
+`hindfix.toml` ships commented-out `[agents.codex]` and `[agents.gemini]`
+examples (Docker backend; each installs its CLI from npm into the agent image
+and may reach only its own API host). Uncomment one and export its key:
+
+| Agent | Key (exported in your shell) | Host allowed |
+|---|---|---|
+| `codex` (`@openai/codex`, `codex exec`) | `OPENAI_API_KEY` | `api.openai.com` |
+| `gemini` (`@google/gemini-cli`, `gemini -p`) | `GEMINI_API_KEY` | `generativelanguage.googleapis.com` |
+
+```
+export OPENAI_API_KEY=...        # or GEMINI_API_KEY
+hindfix run --agent codex
+```
+
+These runs use your own API key and are billed to it; hindfix does not cap
+their spend (claude's `--max-budget-usd` has no equivalent here), so start with
+a few tasks. Codex reports tokens and turns (no cost) and Gemini tokens only
+(no cost or turns). The examples were written from the CLIs' official docs and
+have not been run end to end; check the flags against your installed version.
+
 ## Isolation
 
 |  | `docker` (default) | `local` |
