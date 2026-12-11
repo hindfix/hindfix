@@ -177,6 +177,7 @@ def validate_task(task: Task, repo: Path, cfg: RepoConfig, sb: Sandbox | None = 
         if cfg.profile.is_runnable_test_file(f) and _exists_at(repo, task.fix_commit, f)
     ]
     task.fail_to_pass, task.pass_to_pass = [], []
+    task.test_strength = None  # measured against fail_to_pass, which is recomputed here
     try:
         if not files:
             raise SideFailed(REJECT_NO_FAILING_TEST, "no runnable test files at the fix commit")
