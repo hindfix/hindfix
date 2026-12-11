@@ -102,6 +102,7 @@ def install(sb: Sandbox, ws: Workspace, cfg: RepoConfig, log: "Log") -> dict[str
     if cfg.profile.env_setup == "venv":
         r = sb.create_venv(ws, cfg.python)
         log.add("venv", r)
+        _check_limit(r, "venv creation")
         if r.timed_out:
             raise SideFailed(REJECT_TIMEOUT, "venv creation timed out")
         if r.exit_code != 0:
@@ -109,6 +110,7 @@ def install(sb: Sandbox, ws: Workspace, cfg: RepoConfig, log: "Log") -> dict[str
     env = sb.env(ws)
     r = sb.run(cfg.install, ws.workspace, env, timeout=cfg.install_timeout_s)
     log.add("install", r)
+    _check_limit(r, "install")
     if r.timed_out:
         raise SideFailed(REJECT_TIMEOUT, "install timed out")
     if r.exit_code != 0:
@@ -123,9 +125,17 @@ def run_tests(
     junit.unlink(missing_ok=True)
     r = sb.run(build_test_command(cfg.test, junit, files), ws.workspace, env, timeout=cfg.test_timeout_s)
     log.add(label, r)
+    _check_limit(r, label)
     if r.timed_out:
         raise SideFailed(REJECT_TIMEOUT, f"{label} timed out")
     return parse_junit(junit)
+
+
+def _check_limit(r: RunResult, what: str) -> None:
+    """A command the sandbox stopped for a resource limit fails the side with
+    that limit as the reason (e.g. disk_limit), not as a generic failure."""
+    if r.limit:
+        raise SideFailed(r.limit, f"{what} stopped: the workspace reached the sandbox disk limit")
 
 
 def run_side(sb: Sandbox, repo: Path, task: Task, side: str, cfg: RepoConfig, files: list[str], log: "Log") -> SideOutcome:

@@ -28,6 +28,10 @@ network = "allowlist"
 memory = "3g"   # keep below the Docker VM's memory (Colima here: 4 GB)
 cpus = 2
 pids_limit = 2048
+# Most disk one workspace may use (repo, venv or node_modules, caches, temp
+# files): over it, every process in the container is stopped and the run is
+# recorded as disk_limit. "none" turns it off.
+disk_limit = "8g"
 
 # Built-in agents `noop` and `oracle` need no config.
 #

@@ -146,7 +146,7 @@ run `claude setup-token` and export `CLAUDE_CODE_OAUTH_TOKEN`.
 | --- | --- | --- |
 | Where the agent runs | its own container, as your uid, no capabilities, read-only system files | a temp folder, as you |
 | What it can see | only its workspace, the prompt, its environment and a throwaway home folder | your whole machine, including hindfix's task files and the real fix |
-| Limits | memory, CPUs and processes | none |
+| Limits | memory, CPUs, processes and disk | none |
 | On timeout | every process stopped; if that fails, the container is paused | the process group is stopped |
 | Use it for | any agent | agents you trust to try honestly |
 
@@ -176,6 +176,21 @@ config are kept but flagged in the report.
   allowed host, and it can read the API token it is given: use a separate,
   spend-capped key. Containers share the VM's kernel, so a kernel exploit could
   escape the container (into the Colima VM, not macOS).
+- **Disk limit.** `[sandbox] disk_limit` (default `"8g"`, e.g. `"4g"` or
+  `"512m"`, `"none"` to turn it off) caps what one workspace holds: the repo,
+  its venv or `node_modules`, caches, `/tmp` and the home folder. A real pnpm
+  install (unjs/ufo) uses about 200 MB. While each install, test or agent
+  command runs, hindfix adds up the workspace's size on the host about once a
+  second (less often for big trees). Over the limit, every process in the
+  container is stopped and the task is recorded as `disk_limit`, as a
+  validation reject reason or a run error; an agent that hits it gets no patch
+  captured. It is a watchdog, not a quota: a fast writer can overshoot by what
+  it writes between two checks. It does not count a file that was deleted
+  while still open, nor the shared pip cache that validation workspaces
+  write. `/run` and `/var/tmp` are small tmpfs mounts (64 MB and 256 MB) that
+  count against `memory`. Docker's `--storage-opt size=` doesn't help here: it
+  only covers the container's own (read-only) filesystem and needs xfs, and
+  Colima ignores it.
 - **Patch code runs inside the test process**, as it must. A patch could in
   principle tamper with test reporting; every patch is kept for inspection.
 </details>
@@ -217,7 +232,8 @@ your CI (GitHub Actions)                    dashboard
 
 Already in place: no root and no Linux capabilities in the container, a
 read-only filesystem, Docker's seccomp and AppArmor profiles, no Docker socket,
-memory, CPU and process limits, a network allowlist, and a Colima VM that sees
+memory, CPU and process limits, a disk limit per workspace
+([#4](../../issues/4), a watchdog), a network allowlist, and a Colima VM that sees
 only `~/.cache/hindfix`. Next, most useful first (tracked as issues with the
 `security` label):
 
@@ -227,7 +243,6 @@ only `~/.cache/hindfix`. Next, most useful first (tracked as issues with the
 | A dedicated Colima VM for hindfix (`colima start -p hindfix`) | A container escape landing in a VM that holds other projects' containers and images | small | [#1](../../issues/1) |
 | gVisor runtime (`runtime = "gvisor"`), on by default for untrusted agents | Linux kernel exploits: each container gets its own user-space kernel | medium | [#2](../../issues/2) |
 | User-namespace remapping in Docker | Root inside the container being root in the VM after an escape | small–medium | [#3](../../issues/3) |
-| Disk limit or watchdog on each workspace | An agent filling the disk by writing into its workspace | small–medium | [#4](../../issues/4) |
 | The proxy holds the real API key and allows only the model API's endpoints | Agents reading their API key, or sending code out through the API with another key | large | [#5](../../issues/5) |
 
 ## Caveats

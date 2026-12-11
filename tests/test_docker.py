@@ -302,3 +302,65 @@ print(get("https://pypi.org/simple/pip/"), get("https://example.com/"), get("htt
     # proxy and network are gone with the workspace
     names = _docker_out("ps", "-a", "--format", "{{.Names}}") + _docker_out("network", "ls", "--format", "{{.Name}}")
     assert f"hindfix-proxy-{ws.token[:12]}" not in names and f"hindfix-net-{ws.token[:12]}" not in names
+
+
+# ---------------------------------------------------------------- disk limit
+
+def test_disk_limit_stops_a_command_that_writes_past_it(tmp_path, monkeypatch):
+    """[sandbox] disk_limit: a command that writes past the cap is stopped and
+    reported as disk_limit; one that stays under it is untouched."""
+    monkeypatch.setenv("HINDFIX_PIP_CACHE", str(tmp_path / "pip"))  # its private copy counts: keep it empty
+    sb = DockerSandbox(python="3.12", disk_limit="16m", network="none")
+    with sb.workspace() as ws:
+        root = ws.root
+        env = sb.env(ws)
+        ok = sb.run("dd if=/dev/urandom of=small bs=1M count=2 2>/dev/null && echo ok", ws.workspace, env, timeout=60)
+        assert ok.exit_code == 0 and ok.limit is None and ok.stdout.strip() == "ok", ok.stderr
+        # writes past the cap (into a folder it then hides) and keeps running:
+        # stopped well before its timeout, with every process in the container
+        t0 = time.monotonic()
+        r = sb.run("mkdir hid && dd if=/dev/zero of=hid/big bs=1M count=24 2>/dev/null && chmod 000 hid; "
+                   "sleep 120 & sleep 120", ws.workspace, env, timeout=90)
+        assert r.limit == "disk_limit" and not r.timed_out, r
+        assert time.monotonic() - t0 < 30
+        assert "disk limit" in r.stderr
+        left = sb.run(f"ps -u {os.getuid()} -o comm= | grep -c sleep || true", ws.workspace, env, timeout=30)
+        assert left.stdout.strip() == "0", left.stdout
+        # back under the cap: commands run normally again
+        r = sb.run("chmod 700 hid && rm -rf hid && echo freed", ws.workspace, env, timeout=60)
+        assert r.limit is None and r.stdout.strip() == "freed", r
+        # fills it and exits before any check (into /tmp, also part of the
+        # workspace): still caught when it ends
+        r = sb.run("dd if=/dev/zero of=/tmp/big bs=1M count=24 2>/dev/null; true", ws.workspace, env, timeout=60)
+        assert r.limit == "disk_limit", r
+    assert not root.exists()
+
+
+def test_disk_limit_is_the_recorded_reason(tmp_path, monkeypatch):
+    """Install and agent phases that hit the cap end with reason disk_limit,
+    not install_failed or a generic agent error."""
+    import subprocess
+    import sys
+    sys.path.insert(0, str(Path(__file__).parent))
+    from make_toy_repo import make_toy_repo
+    from hindfix.agents import ShellAgent
+    from hindfix.evaluate import TextLog, run_agent_phase
+    from hindfix.models import Task
+    from hindfix.validate import SideFailed, install
+
+    monkeypatch.setenv("HINDFIX_PIP_CACHE", str(tmp_path / "pip"))
+    fill = "dd if=/dev/zero of=big bs=1M count=40 2>/dev/null; sleep 60"
+    sb = DockerSandbox(python="3.12", disk_limit="16m", network="none")
+    with sb.workspace() as ws:
+        with pytest.raises(SideFailed) as e:  # javascript profile: no venv step, just the install command
+            install(sb, ws, RepoConfig(language="javascript", install=fill), TextLog())
+        assert e.value.reason == "disk_limit"
+
+    repo = tmp_path / "toy"
+    make_toy_repo(repo)
+    head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    task = Task(task_id="t", repo="toy", base_commit=head, fix_commit=head, fix_date="", statement="fix it")
+    agent = ShellAgent(AgentConfig(name="filler", cmd=fill, timeout_s=90))
+    outcome, cap = run_agent_phase(sb, repo, task, agent, RepoConfig(language="javascript", install="true"), TextLog())
+    assert cap.error and cap.error.startswith("disk_limit") and cap.patch == b""
+    assert outcome.error == cap.error

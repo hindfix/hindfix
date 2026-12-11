@@ -472,3 +472,50 @@ def test_init_single_commit_is_stable_under_repetition(toy_repo, tmp_path):
         init_single_commit(dest)
         assert trusted_git_dir(dest).is_dir()
         assert host_git(dest, "rev-list", "--count", "HEAD").stdout.strip() == b"1"
+
+
+# ---------------------------------------------------------------- disk limit (config + size count)
+
+
+def test_disk_limit_config_parsing():
+    from hindfix.models import SandboxConfig, parse_size
+
+    assert parse_size("8g") == 8 << 30
+    assert parse_size("512M") == 512 << 20
+    assert parse_size("1.5GiB") == int(1.5 * (1 << 30))
+    assert parse_size("none") is None and parse_size("") is None
+    assert SandboxConfig().disk_limit == "8g"
+    for bad, msg in (("4x", "not a size"), ("4", "no unit"), (4, "no unit"), ("1m", "too small"),
+                     (True, "expected a size"), ("-1g", "not a size")):
+        with pytest.raises(ValueError, match=msg) as e:
+            SandboxConfig(disk_limit=bad)
+        assert "[sandbox] disk_limit" in str(e.value)
+
+
+def test_disk_limit_in_hindfix_toml(tmp_path):
+    from hindfix.models import load_config
+
+    p = tmp_path / "hindfix.toml"
+    p.write_text('[sandbox]\ndisk_limit = "2g"\n')
+    assert load_config(p).sandbox.disk_limit == "2g"
+    p.write_text('[sandbox]\ndisk_limit = "lots"\n')
+    with pytest.raises(ValueError, match="disk_limit"):
+        load_config(p)
+
+
+def test_tree_usage_counts_hidden_and_linked_files_once(tmp_path):
+    from hindfix.sandbox import tree_usage
+
+    (tmp_path / "a").write_bytes(os.urandom(1 << 20))
+    os.link(tmp_path / "a", tmp_path / "a-link")  # same blocks: counted once
+    hidden = tmp_path / "hidden"
+    hidden.mkdir()
+    (hidden / "b").write_bytes(os.urandom(1 << 20))
+    hidden.chmod(0)  # unreadable: still counted, and its mode is put back
+    try:
+        used = tree_usage(tmp_path)
+        assert 2 << 20 <= used < 3 << 20
+        assert stat.S_IMODE(hidden.stat().st_mode) == 0
+        assert tree_usage(tmp_path, stop_after=100) < used  # stops early once over
+    finally:
+        hidden.chmod(0o755)

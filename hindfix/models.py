@@ -167,6 +167,7 @@ REJECT_NO_FAILING_TEST = "no_failing_test"
 REJECT_FLAKY = "flaky"
 REJECT_TIMEOUT = "timeout"
 REJECT_HARNESS_ERROR = "harness_error"  # git/tree problem, e.g. a submodule test path
+REJECT_DISK_LIMIT = "disk_limit"  # the workspace reached [sandbox] disk_limit (docker backend)
 
 
 @dataclass
@@ -374,6 +375,41 @@ class SandboxConfig:
     memory: str = "3g"
     cpus: float = 2.0
     pids_limit: int = 2048
+    # Most disk one workspace (repo, venv or node_modules, caches, temp files)
+    # may use, e.g. "8g" or "512m"; "none" turns the cap off.
+    disk_limit: str = "8g"
+
+    def __post_init__(self) -> None:
+        parse_size(self.disk_limit, "[sandbox] disk_limit")  # fails fast on a bad value
+
+
+_SIZE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*([kmgt]?)(?:i?b)?", re.IGNORECASE)
+_SIZE_UNITS = {"": 1, "k": 1 << 10, "m": 1 << 20, "g": 1 << 30, "t": 1 << 40}
+MIN_DISK_LIMIT = 8 << 20  # the smallest disk image that holds a filesystem
+
+
+def parse_size(value: Any, key: str = "size") -> int | None:
+    """Bytes for a size like "8g", "512m" or "1.5G" (units are powers of 1024).
+    "none", "off" or "" mean no limit (None). Raises ValueError, naming `key`."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        raise ValueError(f"{key}: expected a size such as \"8g\", got {value!r}")
+    if isinstance(value, int):
+        raise ValueError(f"{key}: {value} has no unit; write it as a string such as \"{value}g\" or \"{value}m\"")
+    text = value.strip()
+    if text.lower() in ("", "none", "off"):
+        return None
+    m = _SIZE_RE.fullmatch(text)
+    if not m:
+        raise ValueError(f"{key}: {value!r} is not a size; use a number and a unit, e.g. \"8g\" or \"512m\" "
+                         "(or \"none\" for no limit)")
+    if not m.group(2):
+        raise ValueError(f"{key}: {value!r} has no unit; write e.g. \"{text}g\" or \"{text}m\"")
+    n = int(float(m.group(1)) * _SIZE_UNITS[m.group(2).lower()])
+    if n < MIN_DISK_LIMIT:
+        raise ValueError(f"{key}: {value!r} is too small; the minimum is \"8m\"")
+    return n
 
 
 @dataclass

@@ -37,6 +37,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator, Sequence
 
+from .models import REJECT_DISK_LIMIT
+
 # Minimal system PATH for sandboxed subprocesses (see Sandbox.env).
 SYSTEM_PATH = ("/usr/local/bin", "/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin")
 
@@ -57,6 +59,9 @@ class RunResult:
     stderr: str
     duration_s: float
     timed_out: bool
+    # Set when the sandbox stopped the command for a resource limit, e.g.
+    # "disk_limit" (models.REJECT_DISK_LIMIT): the workspace reached its disk cap.
+    limit: str | None = None
 
 
 @dataclass
@@ -464,6 +469,75 @@ def sweep_stale_workspaces(max_age_s: float = 3600) -> list[Path]:
     return removed
 
 
+# ---------------------------------------------------------------- disk cap
+# A Docker workspace root is a bind mount from the host (shared into the VM),
+# so container storage options never apply to it (--storage-opt size= also
+# needs xfs with pquota; Colima's overlayfs snapshotter ignores it). Instead a
+# watchdog in DockerSandbox.run adds up the root's allocated bytes while each
+# command runs and stops everything in the container once it is over
+# [sandbox] disk_limit. It is a soft cap: a fast writer can overshoot by what
+# it writes between two checks.
+#
+# Tried and dropped: a size-capped APFS sparse disk image mounted at the root
+# (hdiutil, no root needed). It enforces ENOSPC through Colima's virtiofs, but
+# the VM keeps deleted files referenced (space comes back seconds later, the
+# image can't be detached meanwhile), and a fresh image's mount intermittently
+# failed with "not a directory" (inode numbers reused across images).
+
+
+def tree_usage(root: Path, stop_after: int | None = None) -> int:
+    """Bytes allocated under `root` (st_blocks, so sparse files count only what
+    they really use; hard links counted once; symlinks not followed). Stops
+    early once over `stop_after`. A folder made unreadable (e.g. chmod 000 to
+    hide what's in it) is opened for the count and its mode put back after."""
+    total = 0
+    seen: set[tuple[int, int]] = set()
+    restore: list[tuple[str, int]] = []
+    stack = [str(root)]
+    try:
+        while stack:
+            d = stack.pop()
+            try:
+                it = os.scandir(d)
+            except PermissionError:
+                try:
+                    mode = os.lstat(d).st_mode
+                    os.chmod(d, mode | stat.S_IRUSR | stat.S_IXUSR)
+                    restore.append((d, stat.S_IMODE(mode)))
+                    it = os.scandir(d)
+                except OSError:
+                    continue
+            except OSError:
+                continue
+            with it:
+                for e in it:
+                    try:
+                        st = e.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if st.st_nlink > 1 and not stat.S_ISDIR(st.st_mode):
+                        if (st.st_dev, st.st_ino) in seen:
+                            continue
+                        seen.add((st.st_dev, st.st_ino))
+                    total += st.st_blocks * 512
+                    if stat.S_ISDIR(st.st_mode):
+                        stack.append(e.path)
+            if stop_after is not None and total > stop_after:
+                break
+    finally:
+        for d, mode in reversed(restore):
+            with contextlib.suppress(OSError):
+                os.chmod(d, mode)
+    return total
+
+
+def _human(n: int) -> str:
+    for unit, size in (("g", 1 << 30), ("m", 1 << 20), ("k", 1 << 10)):
+        if n >= size:
+            return f"{n / size:.1f}".removesuffix(".0") + unit
+    return f"{n}b"
+
+
 def _docker_ws_base(create: bool = True) -> Path:
     """Docker workspace roots live under the home directory: Colima and Docker
     Desktop share only that with the VM (not /tmp or /var/folders)."""
@@ -498,9 +572,14 @@ class DockerSandbox(Sandbox):
     bakes_setup = True
     name = "docker"
 
+    # run() wakes every DISK_POLL_S; the disk walk runs at most every
+    # DISK_WALK_MIN_S, and further apart when a big tree makes it slow.
+    DISK_POLL_S = 0.5
+    DISK_WALK_MIN_S = 1.0
+
     def __init__(self, python: str = "3.12", network: str = "allowlist", memory: str | None = "3g",
                  cpus: float | None = 2.0, pids_limit: int | None = 2048, node: str | None = None,
-                 allow_hosts: Sequence[str] | None = None) -> None:
+                 allow_hosts: Sequence[str] | None = None, disk_limit: str | int | None = "8g") -> None:
         self.docker = shutil.which("docker")
         if not self.docker:
             raise RuntimeError("sandbox backend is docker but the docker CLI is not on PATH")
@@ -514,6 +593,13 @@ class DockerSandbox(Sandbox):
         self._net: str | None = None
         self.node = node  # set for JavaScript repos: the image is node:<node>-slim based
         self.memory, self.cpus, self.pids_limit = memory, cpus, pids_limit
+        from .models import parse_size
+
+        # bytes (None = no cap): the most one workspace root may hold, checked by run()
+        self.disk_limit = (disk_limit if isinstance(disk_limit, int) and not isinstance(disk_limit, bool)
+                           else parse_size(disk_limit, "disk_limit"))
+        self._root: Path | None = None  # root of the open workspace
+        self._next_walk = 0.0
         self._active = False
         self._container: str | None = None
         self._maps: list[tuple[str, str]] = []  # (host prefix, container prefix), longest first
@@ -671,10 +757,30 @@ class DockerSandbox(Sandbox):
             return RunResult(cmd, 127, "", f"hindfix: failed to start docker exec: {e}", time.monotonic() - start, False)
         out, err = _TailBuffer(proc.stdout), _TailBuffer(proc.stderr)
         timed_out = False
-        try:
-            proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            timed_out = True
+        over: str | None = None  # disk use, when the workspace reached its cap
+        deadline = start + timeout
+        self._next_walk = 0.0
+        while True:
+            left = max(0.0, deadline - time.monotonic())
+            try:
+                proc.wait(timeout=min(left, self.DISK_POLL_S) if self.disk_limit else left)
+                break
+            except subprocess.TimeoutExpired:
+                if time.monotonic() >= deadline:
+                    timed_out = True
+                    break
+                over = self._disk_over()
+                if over:
+                    break
+        if over:
+            # stop it now (no SIGINT grace: it would only keep writing)
+            if self._signal_all("KILL"):
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=10)
+            if proc.poll() is None:
+                _killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+        elif timed_out:
             # one command at a time per container, so signal everything in it;
             # SIGINT first so agents still print their result JSON
             for sig in ("INT", "TERM"):
@@ -701,9 +807,33 @@ class DockerSandbox(Sandbox):
             if buf.join(max(0.0, deadline - time.monotonic())):
                 with contextlib.suppress(OSError):
                     st.close()  # type: ignore[union-attr]
+        if not timed_out and not over:
+            # a command that filled the disk and exited before the next check
+            self._next_walk = 0.0
+            over = self._disk_over()
         code = None if timed_out else proc.returncode
-        return RunResult(cmd=cmd, exit_code=code, stdout=out.text(), stderr=err.text(),
-                         duration_s=time.monotonic() - start, timed_out=timed_out)
+        stderr = err.text()
+        if over:
+            stderr += (f"\nhindfix: the workspace reached its disk limit ({over}); every process in it was "
+                       "stopped ([sandbox] disk_limit)\n")
+        return RunResult(cmd=cmd, exit_code=code, stdout=out.text(), stderr=stderr,
+                         duration_s=time.monotonic() - start, timed_out=timed_out,
+                         limit=REJECT_DISK_LIMIT if over else None)
+
+    def _disk_over(self) -> str | None:
+        """None while the open workspace is under its disk limit, else a short
+        description of its use."""
+        if self._root is None or not self.disk_limit:
+            return None
+        now = time.monotonic()
+        if now < self._next_walk:
+            return None
+        used = tree_usage(self._root, stop_after=self.disk_limit)
+        # space the walks out: a big tree must not keep the host busy counting
+        self._next_walk = time.monotonic() + max(self.DISK_WALK_MIN_S, 3 * (time.monotonic() - now))
+        if used > self.disk_limit:
+            return f"over {_human(used)} used, limit {_human(self.disk_limit)}"
+        return None
 
     def reap(self, ws: Workspace) -> list[int]:
         if not self._container or self._paused:
@@ -730,6 +860,7 @@ class DockerSandbox(Sandbox):
         root: Path | None = None
         try:
             root = Path(tempfile.mkdtemp(prefix="hindfix-ws-", dir=_docker_ws_base())).resolve()
+            self._root = root  # everything under it counts: the mounts, the private pip cache, git metadata
             ws = Workspace(root=root, workspace=root / "workspace", venv=root / "venv", task_dir=root / "task",
                            home=root / "home", token=secrets.token_hex(16),
                            agent_workspace=CONTAINER_PATHS["workspace"])
@@ -768,8 +899,9 @@ class DockerSandbox(Sandbox):
             args = ["run", "-d", "--rm", "--init", "--name", name, "--hostname", "hindfix", *net, *labels,
                     "--label", f"hindfix.root={root}",
                     "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-                    # only the mounted workspace pieces are writable
-                    "--read-only", "--tmpfs", "/run", "--tmpfs", "/var/tmp"]
+                    # only the mounted workspace pieces are writable; tmpfs is
+                    # RAM (it counts against --memory), so cap it too
+                    "--read-only", "--tmpfs", "/run:size=64m", "--tmpfs", "/var/tmp:size=256m"]
             if self.memory:
                 args += ["--memory", str(self.memory)]
             if self.cpus:
@@ -790,6 +922,7 @@ class DockerSandbox(Sandbox):
             self._container = None
             self._paused = False
             self._maps = []
+            self._root = None
             if root is not None:
                 _force_rmtree(root)
             self._active = False
@@ -859,7 +992,8 @@ def default_sandbox(config=None) -> Sandbox:  # noqa: ANN001 - models.Config (no
         if sc.network not in ("allowlist", "bridge", "none"):
             raise ValueError(f"unknown [sandbox] network {sc.network!r}: use allowlist, bridge or none")
         return DockerSandbox(python=config.repo.python, network=sc.network, memory=sc.memory,
-                             cpus=sc.cpus, pids_limit=sc.pids_limit, node=node, allow_hosts=sc.allow_hosts)
+                             cpus=sc.cpus, pids_limit=sc.pids_limit, node=node, allow_hosts=sc.allow_hosts,
+                             disk_limit=sc.disk_limit)
     if sc is not None and sc.backend not in ("local", ""):
         raise ValueError(f"unknown sandbox backend {sc.backend!r}: use local or docker")
     return LocalSandbox()
