@@ -59,26 +59,28 @@ run is flagged as untrustworthy.
 ### Python: tomlkit
 
 Claude Code (Sonnet) on [tomlkit](https://github.com/python-poetry/tomlkit),
-30 bug fixes from its history, run twice in Docker:
+30 bug fixes from its history, in Docker behind the network allowlist:
 
-| Agent | Resolved | Tests fixed | |
-| --- | ---: | ---: | --- |
-| claude | 27/30 (90%) | 112/127 (88%) | the agent under test (best of two runs) |
-| oracle | 30/30 (100%) | 127/127 (100%) | applies the real fix: must be 100% |
-| noop | 0/30 (0%) | 0/127 (0%) | changes nothing: must be 0% |
+| Agent | Bug report it was given | Resolved | Strong tests only |
+| --- | --- | ---: | ---: |
+| claude | symptom-only description (`describe`) | **21/30 (70%)** | 6/10 (60%) |
+| claude | the fix's commit message (two runs) | 26/30 and 27/30 (90%) | |
+| oracle | applies the real fix: must be 100% | 30/30 (100%) | 10/10 |
+| noop | changes nothing: must be 0% | 0/30 (0%) | 0/10 |
 
-The two runs scored 26/30 and 27/30 and disagreed on one task, so the report
-shows every run's score, not only the latest. Three bugs beat the agent both
-times. About $1.60 a run at API prices, median 15 seconds a task. The HTML
-report has the standings, a task-by-task grid with each patch and log, and the
-caveats.
+What the extra checks showed:
 
-How much those 27 passes prove depends on the tests: `hindfix strength`
-found that only 10 of the 30 tasks have tests that catch at least 80% of
-deliberately broken versions of the real fix; 19 are weak and 1 couldn't be
-measured. The report marks passes on weak tasks as unverified (see
-[Test strength](#test-strength-optional)). A rerun with symptom-only task
-descriptions is in progress.
+- **Commit messages leak the fix.** Given the commit message, Claude fixed
+  27/30; given only the symptom, 21/30. With symptom-only descriptions
+  rewritten from the linked GitHub issue it fixed 9/16; from the commit, 12/14.
+- **Many tests are narrow.** `hindfix strength` found only 10 of the 30 tasks
+  have tests that reject at least 80% of deliberately broken versions of the
+  real fix (19 weak, 1 unmeasured). 14 of Claude's 21 passes are on weak tasks,
+  so the report marks them unverified; on the 10 strong tasks it fixed 6.
+- The symptom-only run cost $1.62 at API prices, median 18.5 seconds a task.
+
+The HTML report has the standings, every run's score, a task-by-task grid with
+each patch and log, and the caveats.
 
 ### JavaScript: unjs/ufo
 
