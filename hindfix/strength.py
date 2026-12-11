@@ -24,9 +24,11 @@ if its tests no longer pass, nothing is scored.
 from __future__ import annotations
 
 import difflib
+import io
 import random
 import re
 import subprocess
+import tokenize
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -133,22 +135,25 @@ def _code_mask(line: str, profile: LanguageProfile) -> list[bool]:
 def _block_text_lines(lines: list[str], profile: LanguageProfile) -> set[int]:
     """Lines in or bounding a multi-line string or comment (docstrings, /* */)."""
     out: set[int] = set()
+    if profile.name != "javascript":
+        # tokenize knows where strings really start and end ('"""' inside a
+        # normal string or a comment does not open one)
+        try:
+            for tok in tokenize.generate_tokens(io.StringIO("".join(lines)).readline):
+                if tok.type == tokenize.STRING and tok.end[0] > tok.start[0]:
+                    out.update(range(tok.start[0] - 1, tok.end[0]))
+        except (tokenize.TokenError, SyntaxError):
+            pass  # unparsable source: mutate it all, the tests will tell
+        return out
     inside = False
     for n, line in enumerate(lines):
-        if profile.name == "javascript":
-            opens, closes = line.count("/*"), line.count("*/")
-            if inside or opens:
-                out.add(n)
-            if opens > closes:
-                inside = True
-            elif closes > opens:
-                inside = False
-        else:
-            marks = line.count('"""') + line.count("'''")
-            if inside or marks:
-                out.add(n)
-            if marks % 2:
-                inside = not inside
+        opens, closes = line.count("/*"), line.count("*/")
+        if inside or opens:
+            out.add(n)
+        if opens > closes:
+            inside = True
+        elif closes > opens:
+            inside = False
     return out
 
 

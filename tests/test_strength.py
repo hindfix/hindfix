@@ -60,6 +60,14 @@ def test_variants_skip_duplicates_and_identity():
     assert all(v.files["m.py"] not in (base, fix) for v in variants)
 
 
+def test_docstrings_are_not_mutated_but_triple_quotes_in_strings_do_not_confuse():
+    base = 'Q = \'"""\'  # a lone """ in a comment\n\n\ndef f(x):\n    return x\n'
+    fix = ('Q = \'"""\'  # a lone """ in a comment\n\n\ndef f(x):\n    """Return x\n    when x > 1.\n    """\n'
+           "    return x + 1\n")
+    descs = [v.desc for v in all_variants([SourceFile("m.py", base, fix)], PYTHON)]
+    assert descs == ["m.py:8 `1` -> `2`", "m.py:8 `1` -> `0`", "m.py:8 deleted: return x + 1"]
+
+
 def test_single_hunk_fix_has_no_partial_variant():
     variants = all_variants([SourceFile("m.py", "x = 1\n", "x = 2\n")], PYTHON)
     assert [v.desc for v in variants] == ["m.py:1 `2` -> `3`", "m.py:1 deleted: x = 2"]  # 2 -> 1 is the base
