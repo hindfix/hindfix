@@ -107,11 +107,15 @@ def test_json_summary_matches_report(state: Path):
     assert data["run_ids"] == ["20260101T000000Z", "20260102T000000Z"]
     assert data["tasks"] == 3
     assert data["controls_ok"] is True and data["control_problems"] == []
+    no_tokens = {"tokens": None, "tokens_in": None, "tokens_cached": None, "tokens_out": None}
     assert data["agents"]["oracle"] == {"resolved": 3, "total": 3, "pct": 100.0, "cost_usd": None,
-                                        "cost_known": 0, "median_s": 2.0}
+                                        "cost_known": 0, "cost_estimated": False, "cost_estimated_count": 0,
+                                        "cost_estimated_usd": None, **no_tokens, "median_s": 2.0}
     assert data["agents"]["noop"]["resolved"] == 0 and data["agents"]["noop"]["median_s"] == 1.0
     assert data["agents"]["claude"] == {"resolved": 1, "total": 2, "pct": 50.0, "cost_usd": 0.5,
-                                        "cost_known": 1, "median_s": 40.0}
+                                        "cost_known": 1, "cost_estimated": False, "cost_estimated_count": 0,
+                                        "cost_estimated_usd": None, **no_tokens, "tokens": 1000,
+                                        "median_s": 40.0}
     assert data["filters"] == {"after_cutoff": False, "drop_weak": False, "weak_below": 0.8,
                                "cutoff_threshold": None}
     rows = _scoreboard_rows(Path(".hindfix/report.md").read_text())  # same numbers as the scoreboard

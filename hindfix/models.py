@@ -8,12 +8,14 @@ from __future__ import annotations
 import datetime
 import fnmatch
 import json
+import math
 import os
 import re
+import stat
 import subprocess
 import tomllib
 from dataclasses import asdict, dataclass, field, fields
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 # ---------------------------------------------------------------- state paths
@@ -326,6 +328,13 @@ class Result:
     error: str | None = None
     # extra (not in the spec's minimum, harmless to readers)
     turns: int | None = None
+    # token breakdown, when the agent reports one (optional: older results have
+    # only `tokens`). tokens_in counts all input, cached reads included;
+    # tokens_cached is the cached-read part of it; tokens_out all output,
+    # reasoning included. The report prices them with the agent's `price`.
+    tokens_in: int | None = None
+    tokens_cached: int | None = None
+    tokens_out: int | None = None
     # integrity notes, e.g. "excluded:conftest.py", "touched:pyproject.toml", "reaped:2"
     flags: list[str] = field(default_factory=list)
     log_path: str | None = None
@@ -416,8 +425,22 @@ class AgentConfig:
     inject: list[str] | None = None
     inject_hosts: list[str] | None = None  # None = ["api.anthropic.com"]
     inject_endpoints: list[str] | None = None  # None = the Anthropic API's (netproxy.ANTHROPIC_ENDPOINTS)
+    # USD per million tokens, {input, cached_input (default: input), output}.
+    # The report estimates a cost from the token breakdown with it when the
+    # agent reports none (at report time, so adding it later re-prices old runs).
+    price: dict[str, float] | None = None
+    # Files copied into the agent's temp HOME at the start of each task:
+    # {path relative to HOME: file on this machine}, e.g. a subscription login
+    # {".codex/auth.json": "~/.config/hindfix/codex/auth.json"}. Never baked
+    # into an image or written into the workspace; discarded with the HOME.
+    home_files: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        self.price = parse_price(self.price, self.name)
+        self.home_files = parse_home_files(self.home_files, self.name)
+        if self.home_files and self.home != "temp":
+            raise ValueError(f'[agents.{self.name}] home_files needs home = "temp": they would be '
+                             "written into your real HOME")
         self.cutoff = parse_cutoff(self.cutoff, self.name)
         self.allow_hosts = parse_hosts(self.allow_hosts, f"[agents.{self.name}] allow_hosts")
         if not isinstance(self.registries, bool):
@@ -458,6 +481,93 @@ class AgentConfig:
         if self.inject is not None:
             return list(self.inject)
         return [e for e in self.env if e in INJECT_AUTO]
+
+
+PRICE_KEYS = ("input", "cached_input", "output")
+
+
+def parse_price(value: Any, agent: str = "") -> dict[str, float] | None:
+    """An agent's `price`: USD per million tokens, {input, output} and
+    optionally cached_input (default: input). None stays None. Raises ValueError."""
+    if value is None:
+        return None
+    where = f"[agents.{agent}] price"
+    example = "e.g. { input = 1.00, cached_input = 0.05, output = 5.00 } (USD per million tokens)"
+    if not isinstance(value, dict):
+        raise ValueError(f"{where} must be a table, {example}; got {value!r}")
+    unknown = sorted(set(value) - set(PRICE_KEYS))
+    if unknown:
+        raise ValueError(f"{where}: unknown key {unknown[0]!r}; known: {', '.join(PRICE_KEYS)}")
+    out: dict[str, float] = {}
+    for key, v in value.items():
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+            raise ValueError(f"{where}: {key} must be a number of USD per million tokens, 0 or more; got {v!r}")
+        out[key] = float(v)
+    missing = [k for k in ("input", "output") if k not in out]
+    if missing:
+        raise ValueError(f"{where}: {missing[0]} is required, {example}")
+    out.setdefault("cached_input", out["input"])
+    return {k: out[k] for k in PRICE_KEYS}
+
+
+HOME_FILE_MAX = 1 << 20  # a login file is small; anything bigger is a mistake
+
+
+def parse_home_files(value: Any, agent: str = "") -> dict[str, str]:
+    """An agent's `home_files`: {path relative to HOME: host file}. Paths are
+    normalised ("a//b" -> "a/b") and must stay inside HOME; host paths are
+    expanded (~). Whether the host files exist is checked when a run starts
+    (read_home_files), not here. Raises ValueError."""
+    where = f"[agents.{agent}] home_files"
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f'{where} must be a table such as {{ ".codex/auth.json" = "~/.config/hindfix/codex/auth.json" }}; '
+                         f"got {value!r}")
+    out: dict[str, str] = {}
+    for rel, src in value.items():
+        if not isinstance(rel, str) or not isinstance(src, str) or not src.strip():
+            raise ValueError(f"{where}: {rel!r} = {src!r}: both must be non-empty strings")
+        p = PurePosixPath(rel)
+        if not rel.strip() or p.is_absolute() or rel.startswith("~") or "\\" in rel \
+                or any(part in ("..", ".") for part in rel.split("/")) or not p.parts:
+            raise ValueError(f"{where}: {rel!r} must be a path relative to the agent's HOME, "
+                             'such as ".codex/auth.json" (no leading / or ~, no . or ..)')
+        key = p.as_posix()
+        if key in out:
+            raise ValueError(f"{where}: {rel!r} is listed twice")
+        out[key] = os.path.expanduser(src)
+    for key in out:  # one entry can't be the parent directory of another
+        if any(other.startswith(key + "/") for other in out):
+            raise ValueError(f"{where}: {key!r} is a file, so it can't also be a directory of another entry")
+    return out
+
+
+def read_home_files(cfg: "AgentConfig") -> dict[str, bytes]:
+    """The bytes of each of an agent's home_files, read from the host now.
+    Raises ValueError naming the agent and file (missing, not a regular file,
+    unreadable, over HOME_FILE_MAX) but never its content."""
+    out: dict[str, bytes] = {}
+    for rel, src in cfg.home_files.items():
+        where = f"[agents.{cfg.name}] home_files {rel!r}: {src}"
+        try:
+            with open(src, "rb") as f:
+                st = os.fstat(f.fileno())
+                if not stat.S_ISREG(st.st_mode):
+                    raise ValueError(f"{where} is not a regular file")
+                if st.st_size > HOME_FILE_MAX:
+                    raise ValueError(f"{where} is larger than {HOME_FILE_MAX // 1024} KiB")
+                data = f.read(HOME_FILE_MAX + 1)
+        except FileNotFoundError:
+            raise ValueError(f"{where} does not exist") from None
+        except IsADirectoryError:
+            raise ValueError(f"{where} is not a regular file") from None
+        except OSError as e:
+            raise ValueError(f"{where} can't be read ({e.strerror or type(e).__name__})") from None
+        if len(data) > HOME_FILE_MAX:
+            raise ValueError(f"{where} is larger than {HOME_FILE_MAX // 1024} KiB")
+        out[rel] = data
+    return out
 
 
 # Injected by default when an agent's env passes them through.

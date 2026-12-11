@@ -18,6 +18,7 @@ from pathlib import Path
 import jinja2
 from markupsafe import Markup, escape
 
+from .agents import agent_stdout, parse_metrics
 from .models import (
     STATUS_REJECTED,
     STATUS_VALID,
@@ -150,8 +151,15 @@ class AgentRow:
     full_runs: list[str] = field(default_factory=list)  # scores of the largest runs only (for the headline)
     runs: int = 0  # runs with at least one result for this agent
     pct: float = 0.0  # resolved share 0-100, for the bar width
-    cost_usd: float | None = None  # sum of the known costs; None when no result has one
-    cost_known: int = 0  # results with a known cost
+    cost_usd: float | None = None  # sum of the known costs (reported + estimated); None when no result has one
+    cost_known: int = 0  # results with a known cost, reported or estimated
+    cost_estimated: int = 0  # of those, estimated from tokens at the agent's `price`
+    cost_estimated_usd: float | None = None  # the estimated part of cost_usd
+    # token breakdown totals (results that have one; see Result.tokens_in); None when none has
+    tokens_total: int | None = None
+    tokens_in: int | None = None
+    tokens_cached: int | None = None
+    tokens_out: int | None = None
     median_s: float | None = None  # median duration in seconds, None without results
     builtin: bool = False  # oracle/noop: calibration, not contestants
 
@@ -257,6 +265,84 @@ def _known_sum(values: list[float | int | None], fmt) -> str:
     if len(known) < len(values):
         s += f" ({len(known)} of {len(values)} known)"
     return s
+
+
+def _price_of(agent: str, prices: dict[str, dict]) -> dict | None:
+    """An agent's `price`; "claude+hints" runs the claude agent, so it shares claude's."""
+    return prices.get(agent) or prices.get(agent.split("+", 1)[0]) if agent else None
+
+
+def _breakdown(run_dir: Path, r: Result) -> tuple[int, int, int] | None:
+    """(tokens_in, tokens_cached, tokens_out) of a result. Results recorded
+    before hindfix kept a breakdown have only `tokens`: re-parse the agent's
+    stdout from its log, and trust it only if it adds up to the recorded total."""
+    if None not in (r.tokens_in, r.tokens_cached, r.tokens_out):
+        return r.tokens_in, r.tokens_cached, r.tokens_out
+    if r.tokens is None or not r.log_path or _is_builtin(r.agent):
+        return None
+    try:
+        log = (run_dir / r.log_path).read_text(errors="replace")
+    except OSError:
+        return None
+    out = agent_stdout(log)
+    m = parse_metrics(out) if out is not None else {}
+    if m.get("tokens") != r.tokens or "tokens_in" not in m:
+        return None
+    return m["tokens_in"], m["tokens_cached"], m["tokens_out"]
+
+
+def estimate_cost(price: dict, tokens_in: int, tokens_cached: int, tokens_out: int) -> float:
+    """USD for a token breakdown at `price` (USD per million tokens): uncached
+    input at input, cached reads at cached_input, output at output."""
+    return ((tokens_in - tokens_cached) * price["input"] + tokens_cached * price["cached_input"]
+            + tokens_out * price["output"]) / 1_000_000
+
+
+def _costs(rs: list[tuple[Path, Result]], price: dict | None) -> dict:
+    """An agent's cost and token totals: what it reported where it did, else an
+    estimate from its token breakdown at `price`."""
+    reported, estimated, breakdowns = [], [], []
+    for run_dir, r in rs:
+        b = _breakdown(run_dir, r)
+        if b:
+            breakdowns.append(b)
+        if r.cost_usd is not None:
+            reported.append(r.cost_usd)
+        elif price and b:
+            estimated.append(estimate_cost(price, *b))
+    n, known = len(rs), len(reported) + len(estimated)
+    total = sum(reported) + sum(estimated)
+    if not known:
+        text = "n/a"
+    elif not estimated:
+        text = f"${total:,.2f}"
+    elif not reported:
+        text = f"~${total:,.2f} est."
+    else:
+        text = f"~${total:,.2f} ({len(estimated)} of {known} est.)"
+    if known and known < n:
+        text += f" ({known} of {n} known)"
+    sums = [sum(col) for col in zip(*breakdowns)] if breakdowns else [None, None, None]
+    return {"cost": text, "cost_usd": round(total, 6) if known else None, "cost_known": known,
+            "cost_estimated": len(estimated),
+            "cost_estimated_usd": round(sum(estimated), 6) if estimated else None,
+            "tokens_in": sums[0], "tokens_cached": sums[1], "tokens_out": sums[2],
+            "mixed": bool(reported and estimated)}
+
+
+COST_NOTE = ("~ / est.: estimated from tokens at the agent's `price` in hindfix.toml (USD per million "
+             "tokens: uncached input, cached input, output), because the agent reported no cost. "
+             "List prices; discounts, batch rates or a subscription are not taken into account.")
+
+
+def _cost_note(rows: list[AgentRow], mixed: list[str]) -> str:
+    if not any(r.cost_estimated for r in rows):
+        return ""
+    note = COST_NOTE
+    if mixed:
+        note += (f" {', '.join(mixed)}: some tasks' costs were reported by the agent and the rest estimated; "
+                 "the total adds both.")
+    return note
 
 
 def _first_line(text: str, limit: int = 120) -> str:
@@ -481,12 +567,15 @@ def _harness_check(rows: list[AgentRow]) -> dict | None:
 
 
 def build_context(out_dir: Path, cutoffs: dict[str, str] | None = None, after_cutoff: bool = False,
-                  drop_weak: bool = False, weak_below: float = DEFAULT_WEAK_BELOW) -> dict:
-    """cutoffs: agent name -> training cutoff "YYYY-MM-DD". after_cutoff: score
+                  drop_weak: bool = False, weak_below: float = DEFAULT_WEAK_BELOW,
+                  prices: dict[str, dict] | None = None) -> dict:
+    """cutoffs: agent name -> training cutoff "YYYY-MM-DD". prices: agent name ->
+    its `price`, to estimate costs agents don't report. after_cutoff: score
     only tasks fixed after every compared agent's cutoff. weak_below: tests that
     catch a smaller share of broken variants are weak. drop_weak: score only
     strong and unmeasured tasks (applied after after_cutoff)."""
     cutoffs = cutoffs or {}
+    prices = prices or {}
     check_weak_below(weak_below)
     try:
         meta: RepoMeta | None = RepoMeta.load()
@@ -539,8 +628,12 @@ def build_context(out_dir: Path, cutoffs: dict[str, str] | None = None, after_cu
 
     # scoreboard
     rows: list[AgentRow] = []
+    mixed_cost: list[str] = []  # agents with both reported and estimated costs
     for a in agents:
         rs = [r for (tid, ag), (_, r) in latest.items() if ag == a]
+        costs = _costs([hit for (tid, ag), hit in latest.items() if ag == a], _price_of(a, prices))
+        if costs["mixed"]:
+            mixed_cost.append(a)
         statuses = [status_of(r) for r in rs]
         resolved = statuses.count("pass")
         attempts = [hit for (tid, ag), hits in history.items() if ag == a for hit in hits]
@@ -555,12 +648,18 @@ def build_context(out_dir: Path, cutoffs: dict[str, str] | None = None, after_cu
                 median_duration=f"{statistics.median(r.duration_s for r in rs):.1f}" if rs else NOT_RUN,
                 timeouts=statuses.count("timeout"),
                 errors=statuses.count("error"),
-                cost=_known_sum([r.cost_usd for r in rs], lambda v: f"${v:,.2f}"),
+                cost=costs["cost"],
                 tokens=_known_sum([r.tokens for r in rs], lambda v: f"{v:,}"),
                 pct=round(100 * resolved / len(rs), 1) if rs else 0.0,
-                cost_usd=(round(sum(c for r in rs if (c := r.cost_usd) is not None), 6)
-                          if any(r.cost_usd is not None for r in rs) else None),
-                cost_known=sum(r.cost_usd is not None for r in rs),
+                cost_usd=costs["cost_usd"],
+                cost_known=costs["cost_known"],
+                cost_estimated=costs["cost_estimated"],
+                cost_estimated_usd=costs["cost_estimated_usd"],
+                tokens_total=(sum(t for r in rs if (t := r.tokens) is not None)
+                              if any(r.tokens is not None for r in rs) else None),
+                tokens_in=costs["tokens_in"],
+                tokens_cached=costs["tokens_cached"],
+                tokens_out=costs["tokens_out"],
                 median_s=round(statistics.median(r.duration_s for r in rs), 1) if rs else None,
                 builtin=a in BUILTIN_AGENTS,
                 pass_rate=fraction(sum(status_of(r) == "pass" for _, r in attempts), len(attempts)),
@@ -651,6 +750,7 @@ def build_context(out_dir: Path, cutoffs: dict[str, str] | None = None, after_cu
         "run_ids": run_ids,
         "agents": agent_order,
         "scoreboard": rows,
+        "cost_note": _cost_note(rows, mixed_cost),
         "tasks": task_rows,
         "cutoff_rows": cutoff_rows,
         "cutoff_warnings": [_cutoff_warning(c) for c in cutoff_rows if c.warn],
@@ -692,6 +792,11 @@ def _md(text: object) -> str:
     """Make untrusted text safe inside a GFM table cell."""
     s = str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     return s.replace("|", "\\|").replace("\n", " ")
+
+
+def _tilde(text: str) -> str:
+    """Escape ~ (GitHub renders ~text~ as strikethrough)."""
+    return text.replace("~", "\\~")
 
 
 def _md_table(header: list[str], rows: list[list[str]], right: set[int] = frozenset()) -> list[str]:
@@ -758,12 +863,14 @@ def render_markdown(ctx: dict) -> str:
             ["Agent", "Resolved", "Pass rate (all attempts)", "Per run", "Tests fixed", "Median duration (s)",
              "Timeouts", "Errors", "Cost (USD)", "Tokens"],
             [
-                [_md(r.agent), r.resolved_str, r.pass_rate, r.per_run, r.tests_fixed, r.median_duration, str(r.timeouts), str(r.errors), r.cost, r.tokens]
+                [_md(r.agent), r.resolved_str, r.pass_rate, r.per_run, r.tests_fixed, r.median_duration, str(r.timeouts), str(r.errors), _tilde(r.cost), r.tokens]
                 for r in ctx["scoreboard"]
             ],
             right={1, 2, 3, 4, 5, 6, 7, 8, 9},
         )
         L.append("")
+        if ctx["cost_note"]:
+            L += [f"<sub>{_tilde(_md(ctx['cost_note']))}</sub>", ""]
 
         if ctx["cutoff_rows"]:
             L += ["## Training cutoff", "",
@@ -862,7 +969,11 @@ def summary_dict(ctx: dict) -> dict:
         "run_ids": ctx["run_ids"],
         "agents": {
             r.agent: {"resolved": r.resolved, "total": r.total, "pct": r.pct,
-                      "cost_usd": r.cost_usd, "cost_known": r.cost_known, "median_s": r.median_s}
+                      "cost_usd": r.cost_usd, "cost_known": r.cost_known,
+                      "cost_estimated": r.cost_estimated > 0, "cost_estimated_count": r.cost_estimated,
+                      "cost_estimated_usd": r.cost_estimated_usd,
+                      "tokens": r.tokens_total, "tokens_in": r.tokens_in, "tokens_cached": r.tokens_cached,
+                      "tokens_out": r.tokens_out, "median_s": r.median_s}
             for r in ctx["scoreboard"]
         },
         "controls_ok": not problems,
@@ -882,9 +993,10 @@ def generate(out_dir: Path | None = None, after_cutoff: bool = False, config: Co
     out_dir = Path(out_dir) if out_dir is not None else state_dir()
     config = config or load_config()
     cutoffs = {name: a.cutoff for name, a in config.agents.items() if a.cutoff}
+    prices = {name: a.price for name, a in config.agents.items() if a.price}
     out_dir.mkdir(parents=True, exist_ok=True)
     ctx = build_context(out_dir, cutoffs=cutoffs, after_cutoff=after_cutoff,
-                        drop_weak=drop_weak, weak_below=weak_below)
+                        drop_weak=drop_weak, weak_below=weak_below, prices=prices)
     md = out_dir / "report.md"
     html = out_dir / "report.html"
     md.write_text(render_markdown(ctx))

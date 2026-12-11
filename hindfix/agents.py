@@ -12,7 +12,7 @@ import shlex
 from dataclasses import dataclass, field
 from typing import Any
 
-from .models import PYTHON, AgentConfig, Config, LanguageProfile, Task, agent_statement
+from .models import PYTHON, AgentConfig, Config, LanguageProfile, Task, agent_statement, read_home_files
 from .sandbox import Inject, RunResult, Sandbox, Workspace, write_fresh
 
 PROMPT_TEMPLATE = """You are in a {language} repository at {workspace}. A bug has been reported:
@@ -36,6 +36,9 @@ class AgentOutcome:
     log: str = ""  # combined stdout/stderr of setup and the agent command
     cost_usd: float | None = None
     tokens: int | None = None
+    tokens_in: int | None = None  # see Result.tokens_in
+    tokens_cached: int | None = None
+    tokens_out: int | None = None
     turns: int | None = None
     error: str | None = None
     steps: list[RunResult] = field(default_factory=list)
@@ -60,6 +63,11 @@ class Agent:
 
     def act(self, sb: Sandbox, ws: Workspace, task: Task) -> AgentOutcome:
         raise NotImplementedError
+
+    def home_files(self) -> dict[str, bytes]:
+        """Files to put in the agent's temp HOME before it starts: {path
+        relative to HOME: bytes}, read from the host on each call."""
+        return {}
 
 
 class NoopAgent(Agent):
@@ -105,6 +113,9 @@ class ShellAgent(Agent):
         names = cfg.injected_names
         self.inject = Inject(names, list(cfg.inject_hosts or ()), list(cfg.inject_endpoints or ())) if names else None
 
+    def home_files(self) -> dict[str, bytes]:
+        return read_home_files(self.cfg)  # raises ValueError naming the missing/unreadable file
+
     def act(self, sb: Sandbox, ws: Workspace, task: Task) -> AgentOutcome:
         # env entries: "NAME" copies NAME from the host if set; "NAME=value" sets it.
         # Injected names get the placeholder the sandbox made for them (sb.env).
@@ -135,6 +146,7 @@ class ShellAgent(Agent):
         out.log = "".join(logs)
         m = parse_metrics(r.stdout)
         out.cost_usd, out.tokens, out.turns = m.get("cost_usd"), m.get("tokens"), m.get("turns")
+        out.tokens_in, out.tokens_cached, out.tokens_out = m.get("tokens_in"), m.get("tokens_cached"), m.get("tokens_out")
         if r.timed_out:
             out.error = None  # recorded as timed_out, not an error
         elif r.exit_code == 127:
@@ -176,24 +188,38 @@ def _json_objects(text: str) -> list[dict[str, Any]]:
     return objs
 
 
+def _ints(d: dict, *keys: str) -> list[int]:
+    """The int values of `keys` in d (missing or non-int count as 0)."""
+    return [v if isinstance(v := d.get(k, 0), int) and not isinstance(v, bool) else 0 for k in keys]
+
+
+def _breakdown(m: dict[str, Any], tokens_in: int, tokens_cached: int, tokens_out: int) -> None:
+    """Record a token breakdown (see Result.tokens_in) if it is consistent."""
+    if 0 <= tokens_cached <= tokens_in and tokens_out >= 0:
+        m["tokens_in"], m["tokens_cached"], m["tokens_out"] = tokens_in, tokens_cached, tokens_out
+
+
 def parse_metrics(stdout: str) -> dict[str, Any]:
-    """Best effort cost/tokens/turns from an agent's JSON output. Never raises;
-    missing values are simply absent."""
+    """Best effort cost/tokens/turns from an agent's JSON output, plus a token
+    breakdown (tokens_in incl. cached reads, tokens_cached, tokens_out incl.
+    reasoning) where the agent reports one. Never raises; missing values are
+    simply absent."""
     try:
         objs = _json_objects(stdout)
         # prefer a final "result" object (claude -p json / stream-json)
         result = next((o for o in reversed(objs) if o.get("type") == "result"), objs[-1] if objs else {})
         m: dict[str, Any] = {}
         # codex exec --json: no result object; one turn.completed event per turn
-        # with usage {input_tokens, cached_input_tokens, output_tokens, ...}.
-        # cached/reasoning counts are subsets of input/output, so not added again.
+        # with usage {input_tokens, cached_input_tokens, cache_write_input_tokens,
+        # output_tokens, reasoning_output_tokens}. cached/cache-write/reasoning
+        # counts are subsets of input/output, so not added again.
         turns = [o for o in objs if o.get("type") == "turn.completed" and isinstance(o.get("usage"), dict)]
         if turns and result.get("type") != "result":
             m["turns"] = len(turns)
-            m["tokens"] = sum(
-                t["usage"].get(k, 0) for t in turns for k in ("input_tokens", "output_tokens")
-                if isinstance(t["usage"].get(k, 0), int)
-            )
+            tin, tcached, tout = (sum(col) for col in zip(*(
+                _ints(t["usage"], "input_tokens", "cached_input_tokens", "output_tokens") for t in turns)))
+            m["tokens"] = tin + tout
+            _breakdown(m, tin, tcached, tout)
             return m
         for key in ("total_cost_usd", "cost_usd", "cost"):
             if isinstance(result.get(key), (int, float)):
@@ -205,22 +231,46 @@ def parse_metrics(stdout: str) -> dict[str, Any]:
                 break
         usage = result.get("usage")
         model_usage = result.get("modelUsage")  # claude: per model, includes subagents
+        stats = result.get("stats")
         if isinstance(model_usage, dict) and model_usage:
-            keys = ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens")
-            m["tokens"] = sum(
-                v.get(k, 0) for v in model_usage.values() if isinstance(v, dict)
-                for k in keys if isinstance(v.get(k, 0), int)
-            )
+            per = [v for v in model_usage.values() if isinstance(v, dict)]
+            # claude's inputTokens EXCLUDE cache reads and cache writes
+            fresh, read, write, out = (sum(col) for col in zip(*(
+                _ints(v, "inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens", "outputTokens")
+                for v in per))) if per else (0, 0, 0, 0)
+            m["tokens"] = fresh + read + write + out
+            if per:
+                _breakdown(m, fresh + read + write, read, out)
             m["models"] = sorted(model_usage)
         elif isinstance(usage, dict):
             parts = [v for k, v in usage.items() if k.endswith("_tokens") and isinstance(v, int)]
             if parts:
                 m["tokens"] = sum(parts)
-        elif isinstance(result.get("stats"), dict) and isinstance(result["stats"].get("total_tokens"), int):
-            # gemini --output-format stream-json: result event, stats.total_tokens
-            m["tokens"] = result["stats"]["total_tokens"]
-            if isinstance(result["stats"].get("models"), dict):
-                m["models"] = sorted(result["stats"]["models"])
+            if isinstance(usage.get("input_tokens"), int) and isinstance(usage.get("output_tokens"), int):
+                # claude's usage: input_tokens EXCLUDES cache reads and cache creations
+                fresh, read, write, out = _ints(usage, "input_tokens", "cache_read_input_tokens",
+                                                "cache_creation_input_tokens", "output_tokens")
+                _breakdown(m, fresh + read + write, read, out)
+        elif isinstance(stats, dict) and isinstance(stats.get("total_tokens"), int):
+            # gemini --output-format stream-json: result event, stats {total_tokens,
+            # input_tokens, output_tokens, cached}; cached is part of input_tokens.
+            # Thinking/tool tokens are in the total only: count them as output.
+            m["tokens"] = stats["total_tokens"]
+            if isinstance(stats.get("input_tokens"), int) and isinstance(stats.get("output_tokens"), int):
+                tin, tcached, tout = _ints(stats, "input_tokens", "cached", "output_tokens")
+                _breakdown(m, tin, tcached, max(tout, stats["total_tokens"] - tin))
+            if isinstance(stats.get("models"), dict):
+                m["models"] = sorted(stats["models"])
+        elif isinstance(stats, dict) and isinstance(stats.get("models"), dict) and stats["models"]:
+            # gemini --output-format json: stats.models.<name>.tokens {prompt (incl.
+            # cached), cached, candidates, thoughts, tool, total}
+            per = [v["tokens"] for v in stats["models"].values()
+                   if isinstance(v, dict) and isinstance(v.get("tokens"), dict)]
+            if per:
+                total, prompt, cached = (sum(col) for col in zip(*(_ints(t, "total", "prompt", "cached") for t in per)))
+                m["tokens"] = total
+                _breakdown(m, prompt, cached, total - prompt)
+            m["models"] = sorted(stats["models"])
         elif isinstance(result.get("tokens"), int):
             m["tokens"] = result["tokens"]
         if "is_error" in result:
@@ -229,6 +279,23 @@ def parse_metrics(stdout: str) -> dict[str, Any]:
         return m
     except Exception:  # noqa: BLE001 - metrics must never fail a run
         return {}
+
+
+def agent_stdout(log: str) -> str | None:
+    """The agent command's stdout from a run log (logs/<task>__<agent>.log,
+    written with format_run): the "===== agent <name>" section's text between
+    "--- stdout" and "--- stderr". None when the log has no agent section.
+    Lets the report recover a token breakdown for results recorded before
+    hindfix kept one."""
+    head = re.search(r"^===== agent .*$", log, re.MULTILINE)  # the first one: setup and install come before it
+    if not head:
+        return None
+    start = log.find("\n--- stdout\n", head.end())
+    if start < 0:
+        return None
+    start += len("\n--- stdout\n")
+    end = log.find("\n--- stderr\n", start)  # JSON output never holds this line
+    return log[start:end if end >= 0 else len(log)]
 
 
 # ---------------------------------------------------------------- registry

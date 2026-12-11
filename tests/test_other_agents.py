@@ -30,9 +30,13 @@ def _load(tmp_path, names):
 
 def test_codex_example_parses(tmp_path):
     a = _load(tmp_path, ["codex"]).agents["codex"]
-    assert a.allow_hosts == ["api.openai.com"]
-    assert a.env == ["OPENAI_API_KEY"]
-    assert any("@openai/codex" in c for c in a.docker_setup)
+    # ChatGPT subscription login, copied into the temp HOME; no env credential
+    assert a.allow_hosts == ["chatgpt.com", "ab.chatgpt.com", "auth.openai.com"]
+    assert a.env == [] and a.inject == []
+    assert set(a.home_files) == {".codex/auth.json", ".codex/config.toml"}
+    assert all(v.startswith(str(Path.home())) for v in a.home_files.values())
+    assert a.price == {"input": 1.0, "cached_input": 0.05, "output": 5.0}
+    assert any("@openai/codex@0.177.1" in c for c in a.docker_setup)
     assert "$HINDFIX_PROMPT_FILE" in a.cmd and "codex exec --json" in a.cmd
 
 
@@ -58,7 +62,7 @@ def test_parse_metrics_codex_jsonl():
                                              "output_tokens": 20, "reasoning_output_tokens": 5}},
         {"type": "turn.completed", "usage": {"input_tokens": 10, "output_tokens": 2}},
     ])
-    assert parse_metrics(out) == {"turns": 2, "tokens": 132}
+    assert parse_metrics(out) == {"turns": 2, "tokens": 132, "tokens_in": 110, "tokens_cached": 80, "tokens_out": 22}
 
 
 def test_parse_metrics_gemini_stream_json():
@@ -68,10 +72,12 @@ def test_parse_metrics_gemini_stream_json():
          "stats": {"total_tokens": 500, "input_tokens": 400, "output_tokens": 100,
                    "models": {"gemini-3.1-pro": {"total_tokens": 500}}}},
     ])
-    assert parse_metrics(out) == {"tokens": 500, "models": ["gemini-3.1-pro"]}
+    assert parse_metrics(out) == {"tokens": 500, "models": ["gemini-3.1-pro"],
+                                  "tokens_in": 400, "tokens_cached": 0, "tokens_out": 100}
 
 
 def test_parse_metrics_claude_unchanged():
     out = json.dumps({"type": "result", "total_cost_usd": 0.5, "num_turns": 3,
                       "usage": {"input_tokens": 1, "output_tokens": 2}})
-    assert parse_metrics(out) == {"cost_usd": 0.5, "turns": 3, "tokens": 3}
+    assert parse_metrics(out) == {"cost_usd": 0.5, "turns": 3, "tokens": 3,
+                                  "tokens_in": 1, "tokens_cached": 0, "tokens_out": 2}
