@@ -114,8 +114,8 @@ pnpm), in Docker behind the network allowlist. oracle 10/10, noop 0/10.
 | claude (Sonnet) | the fix's commit message | 9/10 | 4/5 |
 
 The symptom-only run cost $0.25 for all ten, about 10 seconds a task. Unlike
-tomlkit, hiding the commit message didn't lower the score here: ufo's bugs are
-small and its reports describe them well. Test strength: 5 strong tasks, 4 weak,
+tomlkit, hiding the commit message didn't lower the score here (one run each,
+so 9 vs 10 is within noise). Test strength: 5 strong tasks, 4 weak,
 1 unmeasured (its fix had no lines to vary), so 4 of the 10 passes are
 unverified.
 
