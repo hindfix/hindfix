@@ -185,6 +185,10 @@ class Task:
     pass_to_pass: list[str] = field(default_factory=list)
     status: str = STATUS_CANDIDATE
     reject_reason: str | None = None
+    # Set by `hindfix strength`: how many broken variants of the fix the
+    # fail_to_pass tests reject, e.g. {"caught": 9, "total": 10, "missed": [...]}.
+    # None until measured (and for task files written before it existed).
+    test_strength: dict[str, Any] | None = None
 
     def path(self) -> Path:
         return tasks_dir() / f"{self.task_id}.json"

@@ -57,6 +57,26 @@ def validate(
 
 
 @app.command()
+def strength(
+    limit: Optional[int] = typer.Option(None, help="Measure at most this many tasks."),
+    task: Optional[List[str]] = typer.Option(None, "--task", help="Only these task ids (repeatable); always re-measured."),
+    max_variants: int = typer.Option(10, "--max-variants", min=1, help="Broken variants of the fix to try per task."),
+    seed: int = typer.Option(0, help="Seed for which variants are picked."),
+    redo: bool = typer.Option(False, "--redo", help="Re-measure tasks that already have a score."),
+    sandbox: Optional[str] = typer.Option(None, "--sandbox", help=SANDBOX_HELP),
+) -> None:
+    """Score how many broken versions of each valid task's fix its tests reject."""
+    from . import strength as strength_mod
+
+    try:
+        tasks = strength_mod.measure_tasks(limit=limit, task_ids=task or None, max_variants=max_variants,
+                                           seed=seed, redo=redo, config=_config(sandbox))
+    except strength_mod.UnknownTask as e:
+        raise typer.BadParameter(str(e), param_hint="--task") from None
+    typer.echo(f"measured {len(tasks)} tasks")
+
+
+@app.command()
 def run(
     agent: List[str] = typer.Option(..., "--agent", help="Agent name (repeatable)."),
     limit: int = typer.Option(10, help="Number of valid tasks to run."),

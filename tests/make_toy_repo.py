@@ -210,6 +210,101 @@ def make_toy_repo(dest: Path) -> dict[str, str]:
     return shas
 
 
+# ---------------------------------------------------------------- test-strength repo
+
+GRADE_BUGGY = '''\
+def grade(score):
+    """Letter grade; the cut-offs are inclusive."""
+    if score > 90:
+        return "A"
+    if score > 80:
+        return "B"
+    return "C"
+'''
+
+GRADE_FIXED = GRADE_BUGGY.replace("score > 90", "score >= 90").replace("score > 80", "score >= 80")
+
+BOUNDS_BUGGY = '''\
+def below(x, hi):
+    return x < hi
+
+
+def above(x, lo):
+    return x > lo
+'''
+
+BOUNDS_FIXED = BOUNDS_BUGGY.replace("x < hi", "x <= hi").replace("x > lo", "x >= lo")
+
+TEST_GRADE_V1 = """\
+from toygrade.grade import grade
+
+
+def test_grade_far_from_cutoffs():
+    assert grade(100) == "A"
+    assert grade(50) == "C"
+"""
+
+TEST_GRADE_V2 = TEST_GRADE_V1 + """
+
+def test_grade_cutoffs():
+    assert grade(90) == "A"
+    assert grade(89) == "B"
+    assert grade(80) == "B"
+    assert grade(79) == "C"
+"""
+
+TEST_BOUNDS_V1 = """\
+from toygrade.bounds import above, below
+
+
+def test_far_from_bounds():
+    assert below(1, 5) and above(5, 1)
+"""
+
+# weak: the fix made both bounds inclusive, the new test checks only one
+TEST_BOUNDS_V2 = TEST_BOUNDS_V1 + """
+
+def test_below_is_inclusive():
+    assert below(5, 5)
+"""
+
+
+def make_strength_repo(dest: Path) -> dict[str, str]:
+    """A repo with two two-hunk fixes: `strong` (its tests cover every changed
+    line) and `weak` (its tests cover one of the two hunks)."""
+    dest = Path(dest)
+    dest.mkdir(parents=True, exist_ok=True)
+    _git(dest, "init", "-q", "-b", "main")
+    shas = {}
+    shas["initial"] = _commit(
+        dest,
+        {
+            "pyproject.toml": PYPROJECT.replace("toymath", "toygrade"),
+            ".gitignore": "__pycache__/\n*.egg-info/\n.pytest_cache/\n",
+            "toygrade/__init__.py": "",
+            "toygrade/grade.py": GRADE_BUGGY,
+            "toygrade/bounds.py": BOUNDS_BUGGY,
+            "tests/test_grade.py": TEST_GRADE_V1,
+            "tests/test_bounds.py": TEST_BOUNDS_V1,
+        },
+        "Initial toygrade package with grade, below and above",
+        when=0,
+    )
+    shas["strong"] = _commit(
+        dest,
+        {"toygrade/grade.py": GRADE_FIXED, "tests/test_grade.py": TEST_GRADE_V2},
+        "Fix grade cut-offs being exclusive\n\ngrade(90) gave B and grade(80) gave C.\n",
+        when=1,
+    )
+    shas["weak"] = _commit(
+        dest,
+        {"toygrade/bounds.py": BOUNDS_FIXED, "tests/test_bounds.py": TEST_BOUNDS_V2},
+        "Fix below and above excluding the bound itself\n\nBoth checks should be inclusive.\n",
+        when=2,
+    )
+    return shas
+
+
 if __name__ == "__main__":
     if len(sys.argv) != 2:
         sys.exit("usage: python tests/make_toy_repo.py <dest>")

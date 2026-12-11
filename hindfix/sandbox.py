@@ -253,6 +253,25 @@ def overlay_files(repo: Path, commit: str, paths: Sequence[str], dest: Path) -> 
                 target.chmod(target.stat().st_mode | 0o111)
 
 
+def write_files(dest: Path, files: dict[str, bytes | None]) -> None:
+    """Write each file's content into dest/path (None = delete it), keeping the
+    exec bit of a file that was already there. Paths must stay inside dest."""
+    dest = Path(dest)
+    for rel, data in files.items():
+        target = _safe_target(dest, rel)
+        mode = None
+        if target.is_file() and not target.is_symlink():
+            mode = target.stat().st_mode
+        if target.exists() or target.is_symlink():
+            _remove_path(target)
+        if data is None:
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        write_fresh(target, data)
+        if mode is not None:
+            target.chmod(stat.S_IMODE(mode))
+
+
 _EXCLUDES = ("__pycache__/", "*.pyc", "*.egg-info/", ".pytest_cache/", "build/", "dist/")
 
 

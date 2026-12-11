@@ -62,6 +62,7 @@ On a Mac without Docker Desktop: `brew install colima docker && colima start`.
 ```sh
 hindfix mine <repo-path-or-url> [--since 2025-06-01] [--max-commits 500] [--no-keyword-filter]
 hindfix validate [--limit N] [--sandbox docker]      # stops once N tasks are valid
+hindfix strength [--limit N] [--task ID ...] [--max-variants 10] [--sandbox docker]   # optional
 hindfix run --agent NAME [--agent NAME ...] [--limit 10] [--task ID ...] [--hints] [--sandbox docker]
 hindfix report [--after-cutoff]
 hindfix all <repo-path-or-url> --agent NAME [--limit 10] [--sandbox docker]
@@ -74,6 +75,23 @@ hindfix all <repo-path-or-url> --agent NAME [--limit 10] [--sandbox docker]
 | `--task ID` | rerun specific tasks |
 | `--hints` | also tell the agent the hidden tests' names and the function signatures they call, never the test code; scored as a separate entry, e.g. `claude+hints` (Python repos only) |
 | `--sandbox` | choose `local` or `docker` for this command, overriding `hindfix.toml` |
+
+### Test strength (optional)
+
+A task's tests can be too narrow, so that a wrong or half-done fix still
+passes them. `hindfix strength` checks this for valid tasks, with no model
+cost: it breaks the real fix on purpose and counts how many broken versions
+the task's tests reject. The broken versions are the fix with one of its
+hunks left out, and small changes to the lines the fix added or changed: a
+flipped comparison (`<` / `<=`, `==` / `!=`), `and` / `or` (`&&` / `||`),
+`True` / `False`, an integer off by one, or the line deleted. Up to
+`--max-variants` (default 10) are tried per task, picked in a fixed order
+(`--seed` changes it), each in a fresh install like `validate`.
+
+The score is saved on the task, e.g. `"test_strength": {"caught": 9, "total": 10,
+"missed": ["partial fix: hunk 2/3 (src/x.py:41) left out"], ...}`. A broken version that fails to
+install or crashes the test run counts as rejected, with the reason recorded.
+Tasks that already have a score are skipped unless you pass `--task` or `--redo`.
 
 ## Configuration
 
