@@ -6,17 +6,20 @@
 
 <p align="center">
   <b>Your bugs are the benchmark.</b><br>
-  Turn a repo's own bug-fix history into a test for coding agents, graded by your own tests.
+  Turn a repo's own bug-fix history into a test for coding agents, graded by your own tests.<br>
+  <a href="https://hindfix.github.io"><b>hindfix.github.io</b></a>
 </p>
 
 <p align="center">
   <img alt="status: alpha" src="https://img.shields.io/badge/status-alpha-D7FF3A?labelColor=111111">
   <img alt="python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-111111">
   <img alt="Python and JavaScript repos" src="https://img.shields.io/badge/repos-Python%20%7C%20JavaScript-111111">
-  <img alt="license Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-111111">
+  <a href="LICENSE"><img alt="license Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-111111"></a>
+  <a href="https://hindfix.github.io"><img alt="website hindfix.github.io" src="https://img.shields.io/badge/website-hindfix.github.io-D7FF3A?labelColor=111111"></a>
 </p>
 
 <p align="center">
+  <a href="https://hindfix.github.io">Website</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#results">Results</a> ·
   <a href="#how-it-works">How it works</a> ·
