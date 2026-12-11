@@ -102,7 +102,12 @@ each patch and log, and the caveats.
 
 10 valid tasks from [unjs/ufo](https://github.com/unjs/ufo) (TypeScript, vitest,
 pnpm). oracle 10/10, noop 0/10, and Claude Code (Sonnet) resolved **9/10** in
-Docker behind the network allowlist, at about 10 seconds and $0.03 a task.
+Docker behind the network allowlist, at about 10 seconds and $0.03 a task. It
+was given the commit messages; a symptom-only rerun is still to do.
+
+Test strength on ufo: 5 strong tasks, 4 weak, 1 unmeasured (its fix had no
+lines to vary). On the 5 strong tasks Claude fixed 4; 4 of its 9 passes are on
+weak tasks, so they're unverified.
 
 ## How it works
 
