@@ -506,6 +506,11 @@ The tests script a small toy repo (a real fix, a docs-only commit, a refactor
 and a fake fix). They check that oracle scores 100% and noop 0% on both
 backends, and replay a set of cheating agents to check that none of them scores.
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md): setup, what a good pull request has,
+adding an agent, and the licence of contributions.
+
 ## License
 
 hindfix is **source-available** under the [Functional Source License, Version
