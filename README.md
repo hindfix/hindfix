@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/logo.svg" width="72" height="72" alt="">
+  <img src="https://raw.githubusercontent.com/hindfix/hindfix/main/docs/logo.svg" width="72" height="72" alt="">
 </p>
 
 <h1 align="center">hindfix</h1>
@@ -14,7 +14,7 @@
   <img alt="status: alpha" src="https://img.shields.io/badge/status-alpha-D7FF3A?labelColor=111111">
   <img alt="python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-111111">
   <img alt="Python and JavaScript repos" src="https://img.shields.io/badge/repos-Python%20%7C%20JavaScript-111111">
-  <a href="LICENSE"><img alt="license Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-111111"></a>
+  <a href="https://github.com/hindfix/hindfix/blob/main/LICENSE"><img alt="license Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-111111"></a>
   <a href="https://hindfix.github.io"><img alt="website hindfix.github.io" src="https://img.shields.io/badge/website-hindfix.github.io-D7FF3A?labelColor=111111"></a>
 </p>
 
@@ -102,12 +102,17 @@ each patch and log, and the caveats.
 
 10 valid tasks from [unjs/ufo](https://github.com/unjs/ufo) (TypeScript, vitest,
 pnpm). oracle 10/10, noop 0/10, and Claude Code (Sonnet) resolved **9/10** in
-Docker behind the network allowlist, at about 10 seconds and $0.03 a task.
+Docker behind the network allowlist, at about 10 seconds and $0.03 a task. It
+was given the commit messages; a symptom-only rerun is still to do.
+
+Test strength on ufo: 5 strong tasks, 4 weak, 1 unmeasured (its fix had no
+lines to vary). On the 5 strong tasks Claude fixed 4; 4 of its 9 passes are on
+weak tasks, so they're unverified.
 
 ## How it works
 
 <p align="center">
-  <img src="docs/pipeline.svg" width="860" alt="hindfix pipeline: mine, validate, describe, run, report; strength (optional) feeds the report">
+  <img src="https://raw.githubusercontent.com/hindfix/hindfix/main/docs/pipeline.svg" width="860" alt="hindfix pipeline: mine, validate, describe, run, report; strength (optional) feeds the report">
 </p>
 
 | Stage | What it does |
@@ -533,30 +538,30 @@ your CI (GitHub Actions)                    dashboard
 | Docker isolation | done |
 | Python repos | done |
 | JavaScript and TypeScript repos | done |
-| Symptom-only task descriptions (`describe`) | done ([#18](../../issues/18)) |
-| Score split at each model's training cutoff | done ([#20](../../issues/20)) |
-| Test strength per task, unverified passes | done ([#21](../../issues/21)) |
-| CI building blocks: `HINDFIX_STATE_DIR`, `report --json`, exit 3 on broken controls | done ([#13](../../issues/13)) |
-| GitHub Action runner | planned ([#13](../../issues/13)) |
-| Hosted dashboard with history and alerts | planned ([#14](../../issues/14)) |
+| Symptom-only task descriptions (`describe`) | done ([#18](https://github.com/hindfix/hindfix/issues/18)) |
+| Score split at each model's training cutoff | done ([#20](https://github.com/hindfix/hindfix/issues/20)) |
+| Test strength per task, unverified passes | done ([#21](https://github.com/hindfix/hindfix/issues/21)) |
+| CI building blocks: `HINDFIX_STATE_DIR`, `report --json`, exit 3 on broken controls | done ([#13](https://github.com/hindfix/hindfix/issues/13)) |
+| GitHub Action runner | planned ([#13](https://github.com/hindfix/hindfix/issues/13)) |
+| Hosted dashboard with history and alerts | planned ([#14](https://github.com/hindfix/hindfix/issues/14)) |
 
 ### Security hardening
 
 Already in place: no root and no Linux capabilities in the container, a
 read-only filesystem, Docker's seccomp and AppArmor profiles, no Docker socket,
 memory, CPU and process limits, a disk limit per workspace
-([#4](../../issues/4), a watchdog), a network allowlist per phase (registries
+([#4](https://github.com/hindfix/hindfix/issues/4), a watchdog), a network allowlist per phase (registries
 only while installing, the model API only while the agent works, nothing while
-tests run; [#17](../../issues/17)), credential injection (the proxy holds the
-model API key and allows only the API's own endpoints; [#5](../../issues/5)),
+tests run; [#17](https://github.com/hindfix/hindfix/issues/17)), credential injection (the proxy holds the
+model API key and allows only the API's own endpoints; [#5](https://github.com/hindfix/hindfix/issues/5)),
 and a Colima VM that sees only `~/.cache/hindfix`. Next, most useful first (tracked as issues with the
 `security` label):
 
 | Step | What it closes | Size | Issue |
 | --- | --- | --- | --- |
-| A dedicated Colima VM for hindfix (`colima start -p hindfix`) | A container escape landing in a VM that holds other projects' containers and images | small | [#1](../../issues/1) |
-| gVisor runtime (`runtime = "gvisor"`), on by default for untrusted agents | Linux kernel exploits: each container gets its own user-space kernel | medium | [#2](../../issues/2) |
-| User-namespace remapping in Docker | Root inside the container being root in the VM after an escape | small–medium | [#3](../../issues/3) |
+| A dedicated Colima VM for hindfix (`colima start -p hindfix`) | A container escape landing in a VM that holds other projects' containers and images | small | [#1](https://github.com/hindfix/hindfix/issues/1) |
+| gVisor runtime (`runtime = "gvisor"`), on by default for untrusted agents | Linux kernel exploits: each container gets its own user-space kernel | medium | [#2](https://github.com/hindfix/hindfix/issues/2) |
+| User-namespace remapping in Docker | Root inside the container being root in the VM after an escape | small–medium | [#3](https://github.com/hindfix/hindfix/issues/3) |
 
 ## Caveats
 
@@ -578,12 +583,12 @@ backends, and replay a set of cheating agents to check that none of them scores.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md): setup, what a good pull request has,
+See [CONTRIBUTING.md](https://github.com/hindfix/hindfix/blob/main/CONTRIBUTING.md): setup, what a good pull request has,
 adding an agent, and the licence of contributions.
 
 ## License
 
-hindfix is free and open source under the [Apache License 2.0](LICENSE). Use it,
+hindfix is free and open source under the [Apache License 2.0](https://github.com/hindfix/hindfix/blob/main/LICENSE). Use it,
 change it and ship it, commercially or not, on your own code or a client's. The
 CLI, the GitHub Action and the self-hosted dashboard are and will stay free.
 
