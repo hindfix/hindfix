@@ -12,7 +12,7 @@ import ast
 import re
 from pathlib import Path
 
-from .models import LanguageProfile, Task, clean_statement, git
+from .models import LanguageProfile, Task, agent_statement, git
 
 HINTS_PROMPT = """You are in a Python repository at {workspace}. The maintainers want this change:
 ---
@@ -136,4 +136,4 @@ def render_hints_prompt(task: Task, workspace: Path, hints: dict[str, list[str]]
         iface = "\nNames in the code those tests use (new or changed by the change):\n" + "\n".join(
             f"- {e}" for e in hints["interface"]
         ) + "\n"
-    return HINTS_PROMPT.format(workspace=workspace, statement=clean_statement(task.statement), tests=tests, interface=iface)
+    return HINTS_PROMPT.format(workspace=workspace, statement=agent_statement(task), tests=tests, interface=iface)

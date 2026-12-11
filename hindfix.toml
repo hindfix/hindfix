@@ -33,6 +33,19 @@ pids_limit = 2048
 # recorded as disk_limit. "none" turns it off.
 disk_limit = "8g"
 
+# `hindfix describe`: an AI rewrites each valid task's linked GitHub issue (or,
+# without one, its commit message) as a symptoms-only bug report. `cmd` runs on
+# this machine (never in the sandbox), in an empty temp dir, gets the prompt on
+# stdin and must print a JSON object
+# {"report": ..., "commit_hint": ..., "issue_hint": ...} (issue_hint only with an issue).
+# Default: Claude Code headless with your existing login, Sonnet, no tools
+# (--tools ""), no CLAUDE.md/plugins/hooks/MCP/user settings, nothing saved.
+[describe]
+cmd = '''claude -p --model claude-sonnet-5-5 --effort medium --tools "" \
+  --safe-mode --strict-mcp-config --setting-sources local \
+  --permission-prompts none --no-session-persistence --output-format text --max-budget-usd 0.5'''
+timeout_s = 180
+
 # Built-in agents `noop` and `oracle` need no config.
 #
 # Bring your own agent: any [agents.<name>] table is a shell command run with
