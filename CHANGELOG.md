@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `[sandbox] docker_context`: the Docker context hindfix runs on, e.g.
+  `"colima-hindfix"` for a Colima VM only hindfix uses. `DOCKER_HOST` or
+  `DOCKER_CONTEXT` in the environment still win. A missing context is an
+  error that names the `colima start -p` command.
+- `[sandbox] runtime = "gvisor"`: agent, install and test containers run under
+  gVisor (`runsc`). hindfix checks the daemon has it before starting. Commands
+  run as gVisor's root there (Colima's file sharing needs it); the network
+  proxy stays on Docker's default runtime.
+- `scripts/colima-hindfix.sh`: creates that VM, and with `GVISOR=1` installs a
+  checksum-verified gVisor release in it.
+
+### Fixed
+
+- Every task was flagged `reaped:1` on the docker backend: the container's own
+  keepalive process was counted as a leftover. It no longer is.
+
 ## 0.1.1 (2026-12-12)
 
 ### Added

@@ -724,13 +724,30 @@ class DockerSandbox(Sandbox):
     def __init__(self, python: str = "3.12", network: str = "allowlist", memory: str | None = "3g",
                  cpus: float | None = 2.0, pids_limit: int | None = 2048, node: str | None = None,
                  allow_hosts: Sequence[str] | None = None, disk_limit: str | int | None = "8g",
-                 install_hosts: Sequence[str] | None = None, agent_hosts: Sequence[str] | None = None) -> None:
+                 install_hosts: Sequence[str] | None = None, agent_hosts: Sequence[str] | None = None,
+                 runtime: str = "default") -> None:
         self.docker = shutil.which("docker")
         if not self.docker:
             raise DockerUnavailable("the docker CLI is not on PATH")
         if network not in ("allowlist", "bridge", "none"):
             raise ValueError(f"unknown [sandbox] network {network!r}: use allowlist, bridge or none")
+        from .models import RUNTIMES
+
+        if runtime not in RUNTIMES:
+            raise ValueError(f"unknown [sandbox] runtime {runtime!r}: use {' or '.join(RUNTIMES)}")
+        self.runtime = runtime
+        # every `docker run` of the sandbox (agent, proxy, helpers) gets these
+        self._rt = ["--runtime", RUNTIMES[runtime]] if RUNTIMES[runtime] else []
+        # Who commands run as inside the container. Normally your uid, so files
+        # in the bind-mounted workspace stay yours. Under gVisor, root: Colima's
+        # virtiofs shows each file as owned by whoever looks, and gVisor's file
+        # proxy looks as root, so only root can write the mounts. That root is
+        # root of gVisor's user-space kernel, not the VM's, still with no
+        # capabilities; files still land on the host owned by you.
+        self._exec_user = "0:0" if RUNTIMES[runtime] == "runsc" else f"{os.getuid()}:{os.getgid()}"
+        self._keepalive: int | None = None  # pid of the open container's keepalive
         self._check_daemon()
+        self._check_runtime()
         self.python, self.network = python, network
         # network = "allowlist": the container gets no route out but an HTTPS proxy
         # that lets through the current phase's hosts only (see netproxy.py,
@@ -777,6 +794,23 @@ class DockerSandbox(Sandbox):
             why = next((ln.strip() for ln in r.stderr.splitlines() if ln.strip()), "")
             raise DockerUnavailable("can't reach the Docker daemon" + (f" ({why[:200]})" if why else ""))
 
+    def _check_runtime(self) -> None:
+        """Raise DockerUnavailable if [sandbox] runtime names one the daemon lacks."""
+        if not self._rt:
+            return
+        name = self._rt[1]
+        r = self._docker("info", "--format", "{{json .Runtimes}}", timeout=30, check=False)
+        try:
+            known = set(json.loads(r.stdout or "{}"))
+        except ValueError:
+            known = set()
+        if name not in known:
+            raise DockerUnavailable(
+                f"[sandbox] runtime = {self.runtime!r} needs the {name!r} runtime in the Docker daemon, "
+                f"which has {', '.join(sorted(known)) or 'none listed'}",
+                fix="Install it in the Docker VM (README, \"Hardening the Docker VM\") or set "
+                    "runtime = \"default\"")
+
     def _sweep_containers(self) -> None:
         """Remove containers whose hindfix process died without cleaning up."""
         r = self._docker("ps", "-a", "--filter", "label=hindfix.owner",
@@ -813,6 +847,9 @@ class DockerSandbox(Sandbox):
         # it starts with nothing allowed; set_phase opens what each phase needs.
         # /keys: the workspace CA's key and leaf keys (credential injection), in
         # RAM, readable by the proxy's user only; gone with the container
+        # The proxy is hindfix's own code and always runs on Docker's default
+        # runtime: gVisor doesn't see a network connected after start, and the
+        # proxy is joined to the workspace's internal network that way.
         self._docker("run", "-d", "--rm", "--name", name, *labels, "--network", "bridge",
                      "--user", "65534:65534", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                      "--read-only", "--memory", "256m", "--pids-limit", "256",
@@ -838,7 +875,7 @@ class DockerSandbox(Sandbox):
 
     def _system_bundle(self, image: str) -> str | None:
         if image not in self._system_bundles:
-            r = self._docker("run", "--rm", "--network", "none", "--entrypoint", "cat", image,
+            r = self._docker("run", *self._rt, "--rm", "--network", "none", "--entrypoint", "cat", image,
                              self.SYSTEM_BUNDLE, timeout=60, check=False)
             self._system_bundles[image] = r.stdout if r.returncode == 0 and "BEGIN CERTIFICATE" in r.stdout else None
         return self._system_bundles[image]
@@ -924,6 +961,11 @@ class DockerSandbox(Sandbox):
             self._docker("network", "disconnect", "--force", self._net, self._container, timeout=60)
             self._offline = True
         elif phase != "tests" and self._offline:
+            if self._rt:
+                # gVisor's network stack is set up once, at container start: a
+                # reconnected container would stay offline. Fail loudly instead.
+                raise RuntimeError(f"under [sandbox] runtime = {self.runtime!r} a workspace can't go back "
+                                   f"online after the tests phase (asked for {phase!r})")
             self._docker("network", "connect", self._net, self._container, timeout=60)
             self._offline = False
         self.phase = phase
@@ -998,15 +1040,41 @@ class DockerSandbox(Sandbox):
         captures the patch. Returns False when it had to pause."""
         if not self._container or self._paused:
             return not self._paused
+        if self._exec_user == "0:0":
+            # commands run as root here (gVisor), and root's kill -1 would also
+            # take the keepalive, ending the container: spare it by pid. Three
+            # rounds catch what forks while the first is under way.
+            keep = self._keepalive or 0
+            script = ("for i in 1 2 3; do for d in /proc/[0-9]*; do p=${d#/proc/}; "
+                      f'case "$p" in 1|{keep}|"$$") ;; *) kill -{sig} "$p" 2>/dev/null;; esac; done; done; true')
+        else:
+            script = f"kill -{sig} -1 2>/dev/null; true"
         try:
-            r = self._docker("exec", "--user", f"{os.getuid()}:{os.getgid()}", self._container,
-                             "/bin/sh", "-c", f"kill -{sig} -1 2>/dev/null; true", timeout=20, check=False)
+            r = self._docker("exec", "--user", self._exec_user, self._container,
+                             "/bin/sh", "-c", script, timeout=20, check=False)
             ok = r.returncode == 0
         except Exception:  # noqa: BLE001 - any failure to deliver means: freeze instead
             ok = False
         if not ok:
             self._pause()
         return ok
+
+    def _find_keepalive(self) -> int | None:
+        """Pid of the container's keepalive: the only child of its init (pid 1)
+        right after start, before anything else runs there."""
+        r = self._docker("exec", "--user", "0:0", self._container, "/bin/sh", "-c",
+                         'for d in /proc/[0-9]*; do read -r s < "$d/stat" 2>/dev/null && echo "$s"; done',
+                         timeout=20, check=False)
+        kids = []
+        for line in r.stdout.splitlines():
+            # pid (comm) state ppid ...: comm may hold spaces, so split after ")"
+            pid, _, rest = line.partition(" (")
+            fields = rest.rpartition(") ")[2].split()
+            if len(fields) >= 2 and fields[1] == "1" and pid.isdigit():
+                kids.append(int(pid))
+        if len(kids) != 1:
+            raise RuntimeError(f"can't find the sandbox container's keepalive (children of init: {kids})")
+        return kids[0]
 
     def _pause(self) -> None:
         with contextlib.suppress(Exception):
@@ -1038,7 +1106,7 @@ class DockerSandbox(Sandbox):
         env = {k: self.to_container(v) for k, v in (env or {}).items()}
         # Values travel through the docker client's own environment (`-e NAME`),
         # never on its command line, so tokens don't show up in `ps`.
-        args = [self.docker, "exec", "-i", "--user", f"{os.getuid()}:{os.getgid()}",
+        args = [self.docker, "exec", "-i", "--user", self._exec_user,
                 "--workdir", self.to_container(str(cwd))]
         client = self._client_env()
         by_name = {}
@@ -1137,8 +1205,10 @@ class DockerSandbox(Sandbox):
     def reap(self, ws: Workspace) -> list[int]:
         if not self._container or self._paused:
             return []
-        r = self._docker("exec", "--user", f"{os.getuid()}:{os.getgid()}", self._container, "/bin/sh", "-c",
-                         "for p in /proc/[0-9]*; do n=${p#/proc/}; [ $n != 1 ] && [ $n != $$ ] && echo $n; done",
+        # everything but init, the keepalive and the listing shell itself
+        r = self._docker("exec", "--user", self._exec_user, self._container, "/bin/sh", "-c",
+                         "for p in /proc/[0-9]*; do n=${p#/proc/}; [ $n != 1 ] && [ $n != %d ] && [ $n != $$ ] "
+                         "&& echo $n; done" % (self._keepalive or 0),
                          timeout=20, check=False)
         pids = [int(x) for x in r.stdout.split() if x.isdigit()]
         # the listing shell's own children (the `[`/echo builtins) are not separate processes
@@ -1197,7 +1267,7 @@ class DockerSandbox(Sandbox):
                     net += self._make_trust(root, image, intercept)
             else:
                 net = ["--network", self.network]
-            args = ["run", "-d", "--rm", "--init", "--name", name, "--hostname", "hindfix", *net, *labels,
+            args = ["run", *self._rt, "-d", "--rm", "--init", "--name", name, "--hostname", "hindfix", *net, *labels,
                     "--label", f"hindfix.root={root}",
                     "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                     # only the mounted workspace pieces are writable; tmpfs is
@@ -1214,6 +1284,7 @@ class DockerSandbox(Sandbox):
             args += ["--entrypoint", "sleep", image, "infinity"]
             self._docker(*args, timeout=120)
             self._container = name
+            self._keepalive = self._find_keepalive()
             yield ws
         finally:
             if self._container:
@@ -1221,6 +1292,7 @@ class DockerSandbox(Sandbox):
                     self._docker("rm", "-f", self._container, timeout=60, check=False)
             self._stop_proxy()
             self._container = None
+            self._keepalive = None
             self.phase, self._offline = None, False
             self._intercept = []
             self._paused = False
@@ -1286,11 +1358,35 @@ class DockerUnavailable(RuntimeError):
     """The docker backend was chosen but Docker can't be used. str() is one
     line that says why and what to do."""
 
-    def __init__(self, why: str) -> None:
+    def __init__(self, why: str, fix: str | None = None) -> None:
+        ctx = os.environ.get("DOCKER_CONTEXT", "") if not os.environ.get("DOCKER_HOST") else ""
+        start = (f"colima start -p {ctx[len('colima-'):]}" if ctx.startswith("colima-") and len(ctx) > 7
+                 else "colima start")
+        fix = fix or f"Start Docker (e.g. `{start}`) and retry"
         super().__init__(
-            f"Docker is not available: {why}. Start Docker (e.g. `colima start`) and retry, or run on this "
+            f"Docker is not available: {why}. {fix}, or run on this "
             "machine without a sandbox with --sandbox local (agents other than oracle and noop then also "
             "need --unsafe-local or [sandbox] allow_unsafe_local = true).")
+
+
+def use_docker_context(name: str) -> None:
+    """Point this process's docker CLI calls (the sandbox's and image builds')
+    at Docker context `name`, unless DOCKER_HOST or DOCKER_CONTEXT is already
+    set in the environment: an explicit choice there wins."""
+    if os.environ.get("DOCKER_HOST") or os.environ.get("DOCKER_CONTEXT"):
+        return
+    docker = shutil.which("docker")
+    if docker:
+        try:
+            r = subprocess.run([docker, "context", "inspect", name], capture_output=True, text=True,
+                               timeout=30, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired):
+            r = None
+        if r is not None and r.returncode != 0:
+            hint = (f" (start it with `colima start -p {name[len('colima-'):]}`)"
+                    if name.startswith("colima-") else "")
+            raise DockerUnavailable(f"[sandbox] docker_context {name!r} does not exist{hint}")
+    os.environ["DOCKER_CONTEXT"] = name
 
 
 def default_sandbox(config=None) -> Sandbox:  # noqa: ANN001 - models.Config (no import cycle)
@@ -1302,13 +1398,15 @@ def default_sandbox(config=None) -> Sandbox:  # noqa: ANN001 - models.Config (no
         config = load_config()
     sc = getattr(config, "sandbox", None)
     if sc is not None and sc.backend == "docker":
+        if sc.docker_context:
+            use_docker_context(sc.docker_context)
         node = config.repo.node if config.repo.profile.env_setup != "venv" else None
         if sc.network not in ("allowlist", "bridge", "none"):
             raise ValueError(f"unknown [sandbox] network {sc.network!r}: use allowlist, bridge or none")
         return DockerSandbox(python=config.repo.python, network=sc.network, memory=sc.memory,
                              cpus=sc.cpus, pids_limit=sc.pids_limit, node=node,
                              install_hosts=sc.install_hosts, agent_hosts=sc.agent_hosts,
-                             disk_limit=sc.disk_limit)
+                             disk_limit=sc.disk_limit, runtime=sc.runtime)
     if sc is not None and sc.backend not in ("local", ""):
         raise ValueError(f"unknown sandbox backend {sc.backend!r}: use local or docker")
     return LocalSandbox()

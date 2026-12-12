@@ -42,6 +42,13 @@ pids_limit = 2048
 # files): over it, every process in the container is stopped and the run is
 # recorded as disk_limit. "none" turns it off.
 disk_limit = "8g"
+# The Docker context to use, e.g. a Colima VM that only hindfix uses (README,
+# "Hardening the Docker VM"). Default: the docker CLI's current context.
+# DOCKER_HOST or DOCKER_CONTEXT in the environment take precedence.
+# docker_context = "colima-hindfix"
+# "default" (Docker's runtime) or "gvisor": runs every sandbox container under
+# gVisor's user-space kernel; runsc must be installed in the Docker VM.
+# runtime = "default"
 
 # `hindfix describe`: an AI rewrites each valid task's linked GitHub issue (or,
 # without one, its commit message) as a symptoms-only bug report. `cmd` runs on

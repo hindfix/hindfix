@@ -503,6 +503,32 @@ With an API key instead: `env = ["OPENAI_API_KEY"]`, prefix `cmd` with
 If Docker isn't running, commands that need it stop with one line saying so:
 start it (on a Mac with Colima, `colima start`) or choose the local backend.
 
+### Hardening the Docker VM
+
+Two optional steps, both in `[sandbox]`:
+
+- **A VM only hindfix uses.** `scripts/colima-hindfix.sh` creates a Colima
+  profile named `hindfix` (4 CPUs, 4 GiB, a 20 GiB disk that grows as it
+  fills) that sees only `~/.cache/hindfix` from your Mac. Set
+  `docker_context = "colima-hindfix"` and hindfix uses it; your other Docker
+  work stays on your usual VM, and a container escape lands in a VM with
+  nothing else in it. `DOCKER_HOST` or `DOCKER_CONTEXT` in the environment
+  still take precedence. Colima VMs each reserve their memory, so on an 8 GB
+  Mac stop the other one first (`colima stop`).
+- **gVisor.** `GVISOR=1 scripts/colima-hindfix.sh` installs gVisor (`runsc`,
+  checksum-verified) in that VM; `runtime = "gvisor"` then runs every agent,
+  install and test container on gVisor's user-space kernel, so a Linux kernel
+  exploit has to break gVisor first. hindfix refuses to start if the VM's
+  Docker doesn't have `runsc`. Differences: commands run as root inside
+  gVisor (its root, not the VM's, still with no capabilities), because
+  Colima's file sharing shows every file as owned by whoever looks and
+  gVisor looks as root; files still land on your Mac as yours. The network
+  proxy, hindfix's own code, stays on Docker's runtime. Measured on this setup
+  (oracle and noop, controls exact on both runtimes): unjs/ufo's 10 tasks took
+  1.38x as long under gVisor (28 min against 20 min, mostly pnpm installs),
+  10 tomlkit tasks 1.08x (7 min 48 s against 7 min 12 s), and hindfix's Docker
+  test suite 1.5x (5 min 12 s against 3 min 28 s).
+
 **The local backend is not a sandbox.** An agent there runs as you: it can read
 and change anything you can, use the network, and read `.hindfix/tasks`, which
 hold the real fixes. So `run` and `all` refuse agents other than the built-in
@@ -608,8 +634,9 @@ config are kept but flagged in the report.
   when scoring, from the agent's patch) with the registries open, so a patch
   could upload something while it is installed, though it can't reach the model
   API then. Tests that need the network fail, so such tasks don't validate.
-  Containers share the VM's kernel, so a kernel exploit could escape the
-  container (into the Colima VM, not macOS).
+  On Docker's default runtime, containers share the VM's kernel, so a kernel
+  exploit could escape the container (into the Colima VM, not macOS);
+  `runtime = "gvisor"` puts gVisor's kernel in between.
 - **Disk limit.** `[sandbox] disk_limit` (default `"8g"`, e.g. `"4g"` or
   `"512m"`, `"none"` to turn it off) caps what one workspace holds: the repo,
   its venv or `node_modules`, caches, `/tmp` and the home folder. A real pnpm
@@ -675,13 +702,14 @@ memory, CPU and process limits, a disk limit per workspace
 only while installing, the model API only while the agent works, nothing while
 tests run; [#17](https://github.com/hindfix/hindfix/issues/17)), credential injection (the proxy holds the
 model API key and allows only the API's own endpoints; [#5](https://github.com/hindfix/hindfix/issues/5)),
-and a Colima VM that sees only `~/.cache/hindfix`. Next, most useful first (tracked as issues with the
-`security` label):
+a Colima VM that sees only `~/.cache/hindfix` and that only hindfix uses
+(`docker_context`, [#1](https://github.com/hindfix/hindfix/issues/1)), and an optional gVisor runtime
+(`runtime = "gvisor"`, [#2](https://github.com/hindfix/hindfix/issues/2)). See
+[Hardening the Docker VM](#hardening-the-docker-vm). Next (tracked as issues with the `security` label):
 
 | Step | What it closes | Size | Issue |
 | --- | --- | --- | --- |
-| A dedicated Colima VM for hindfix (`colima start -p hindfix`) | A container escape landing in a VM that holds other projects' containers and images | small | [#1](https://github.com/hindfix/hindfix/issues/1) |
-| gVisor runtime (`runtime = "gvisor"`), on by default for untrusted agents | Linux kernel exploits: each container gets its own user-space kernel | medium | [#2](https://github.com/hindfix/hindfix/issues/2) |
+| gVisor on by default for untrusted agents, once measured on more repos | Linux kernel exploits: each container gets its own user-space kernel | small | [#2](https://github.com/hindfix/hindfix/issues/2) |
 | User-namespace remapping in Docker | Root inside the container being root in the VM after an escape | small–medium | [#3](https://github.com/hindfix/hindfix/issues/3) |
 
 ## Caveats

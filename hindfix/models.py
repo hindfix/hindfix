@@ -595,6 +595,10 @@ def parse_cutoff(value: Any, agent: str = "") -> str | None:
     raise ValueError(f'{where}cutoff must be a date written "YYYY-MM-DD", e.g. "2026-03-01"; got {value!r}')
 
 
+# [sandbox] runtime -> the `docker run --runtime` value (None: Docker's default)
+RUNTIMES = {"default": None, "gvisor": "runsc"}
+
+
 @dataclass
 class SandboxConfig:
     """[sandbox] in hindfix.toml. backend: "docker" (default) or "local".
@@ -623,9 +627,24 @@ class SandboxConfig:
     # Most disk one workspace (repo, venv or node_modules, caches, temp files)
     # may use, e.g. "8g" or "512m"; "none" turns the cap off.
     disk_limit: str = "8g"
+    # The Docker context (`docker context ls`) to run on, e.g. "colima-hindfix"
+    # for a VM used by hindfix alone. None: the docker CLI's current context.
+    # DOCKER_HOST or DOCKER_CONTEXT in the environment take precedence.
+    docker_context: str | None = None
+    # Container runtime for the sandbox containers: "default" (Docker's, runc)
+    # or "gvisor" (runsc, a user-space kernel between the container and the
+    # VM's kernel; it must be installed in the Docker VM).
+    runtime: str = "default"
 
     def __post_init__(self) -> None:
         parse_size(self.disk_limit, "[sandbox] disk_limit")  # fails fast on a bad value
+        if self.docker_context is not None and (
+                not isinstance(self.docker_context, str)
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,127}", self.docker_context)):
+            raise ValueError(f"[sandbox] docker_context must be a Docker context name such as "
+                             f'"colima-hindfix"; got {self.docker_context!r}')
+        if self.runtime not in RUNTIMES:
+            raise ValueError(f"[sandbox] runtime must be one of {', '.join(RUNTIMES)}; got {self.runtime!r}")
         legacy = parse_hosts(self.allow_hosts, "[sandbox] allow_hosts")
         install = parse_hosts(self.install_hosts, "[sandbox] install_hosts")
         agent = parse_hosts(self.agent_hosts, "[sandbox] agent_hosts")

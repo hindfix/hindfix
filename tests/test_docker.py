@@ -17,18 +17,57 @@ from hindfix.sandbox import DockerSandbox, default_sandbox
 pytestmark = pytest.mark.skipif(not docker_available(), reason="docker not running")
 
 FAKE = Path(__file__).with_name("fake_agent.py")
+# HINDFIX_TEST_RUNTIME=gvisor runs the whole file under gVisor (runsc)
+RT = os.environ.get("HINDFIX_TEST_RUNTIME", "default")
 
 
 @pytest.fixture
 def sb() -> DockerSandbox:
-    return DockerSandbox(python="3.12")
+    return DockerSandbox(python="3.12", runtime=RT)
 
 
 def test_selected_by_config():
-    cfg = Config(sandbox=SandboxConfig(backend="docker"))
+    cfg = Config(sandbox=SandboxConfig(backend="docker", runtime=RT))
     assert isinstance(default_sandbox(cfg), DockerSandbox)
     with pytest.raises(ValueError):
         default_sandbox(Config(sandbox=SandboxConfig(backend="vm")))
+
+
+def test_runtime_is_the_configured_one(sb):
+    """[sandbox] runtime = "gvisor": commands really run on gVisor's kernel."""
+    with sb.workspace() as ws:
+        r = sb.run("uname -r", ws.workspace, sb.env(ws), timeout=30)
+    assert r.exit_code == 0, r.stderr
+    assert ("gvisor" in r.stdout) == (RT == "gvisor"), r.stdout
+
+
+@pytest.mark.skipif(RT != "gvisor", reason="gVisor only")
+def test_gvisor_refuses_to_go_back_online(sb):
+    """gVisor can't reattach a network: leaving the tests phase is an error,
+    never a silently offline (or online) workspace."""
+    with sb.workspace() as ws:
+        sb.set_phase(ws, "install")
+        sb.set_phase(ws, "tests")
+        with pytest.raises(RuntimeError, match="back online"):
+            sb.set_phase(ws, "agent")
+
+
+def test_reap_ignores_the_keepalive_and_keeps_the_container(sb):
+    """Nothing left behind: reap finds nothing (the keepalive doesn't count).
+    A leftover process is found and stopped, and the workspace still works."""
+    with sb.workspace() as ws:
+        env = sb.env(ws)
+        assert sb.run("true", ws.workspace, env, timeout=30).exit_code == 0
+        assert sb.reap(ws) == []
+        # run() stops leftovers when each command ends; start one behind its back
+        import subprocess
+        subprocess.run(["docker", "exec", "-d", "--user", sb._exec_user, sb._container, "sleep", "300"],
+                       check=True, capture_output=True)
+        time.sleep(1)
+        assert len(sb.reap(ws)) == 1, "the leftover sleep was not found"
+        r = sb.run("echo alive", ws.workspace, env, timeout=30)
+        assert r.stdout.strip() == "alive", r.stderr
+        assert sb.reap(ws) == []
 
 
 def test_run_paths_env_and_isolation(sb, monkeypatch):
@@ -89,7 +128,7 @@ def _fake_setup() -> list[str]:
 
 
 def _docker_config(**agents: AgentConfig) -> Config:
-    return Config(repo=RepoConfig(), agents=dict(agents), sandbox=SandboxConfig(backend="docker"))
+    return Config(repo=RepoConfig(), agents=dict(agents), sandbox=SandboxConfig(backend="docker", runtime=RT))
 
 
 @pytest.fixture
@@ -257,7 +296,7 @@ def test_container_sweep_skips_other_hosts():
             subprocess.run(["docker", "run", "-d", "--rm", "--name", name,
                             "--label", f"hindfix.owner={dead.pid}", "--label", f"hindfix.host={hosts[k]}",
                             "--entrypoint", "sleep", image, "300"], check=True, capture_output=True)
-        DockerSandbox()  # sweeps on construction
+        DockerSandbox(runtime=RT)  # sweeps on construction
         assert _docker_out("ps", "-a", "-q", "--filter", f"name=^{names['here']}$") == ""
         assert _docker_out("inspect", "-f", "{{.State.Running}}", names["other"]) == "true"
     finally:
@@ -384,7 +423,7 @@ def test_tunnel_does_not_survive_a_phase_change(sb):
         (tmp / "tunnel.py").write_text(TUNNEL)
         out = tmp / "tunnel.out"
         sb.set_phase(ws, "install")
-        subprocess.run(["docker", "exec", "-d", "--user", f"{os.getuid()}:{os.getgid()}", sb._container,
+        subprocess.run(["docker", "exec", "-d", "--user", sb._exec_user, sb._container,
                         "python3", "/tmp/tunnel.py"], check=True, capture_output=True)
         deadline = time.monotonic() + 60
         while "first" not in (out.read_text() if out.exists() else "") and time.monotonic() < deadline:
@@ -406,7 +445,7 @@ def test_disk_limit_stops_a_command_that_writes_past_it(tmp_path, monkeypatch):
     """[sandbox] disk_limit: a command that writes past the cap is stopped and
     reported as disk_limit; one that stays under it is untouched."""
     monkeypatch.setenv("HINDFIX_PIP_CACHE", str(tmp_path / "pip"))  # its private copy counts: keep it empty
-    sb = DockerSandbox(python="3.12", disk_limit="16m", network="none")
+    sb = DockerSandbox(python="3.12", disk_limit="16m", network="none", runtime=RT)
     with sb.workspace() as ws:
         root = ws.root
         env = sb.env(ws)
@@ -446,7 +485,7 @@ def test_disk_limit_is_the_recorded_reason(tmp_path, monkeypatch):
 
     monkeypatch.setenv("HINDFIX_PIP_CACHE", str(tmp_path / "pip"))
     fill = "dd if=/dev/zero of=big bs=1M count=40 2>/dev/null; sleep 60"
-    sb = DockerSandbox(python="3.12", disk_limit="16m", network="none")
+    sb = DockerSandbox(python="3.12", disk_limit="16m", network="none", runtime=RT)
     with sb.workspace() as ws:
         with pytest.raises(SideFailed) as e:  # javascript profile: no venv step, just the install command
             install(sb, ws, RepoConfig(language="javascript", install=fill), TextLog())
