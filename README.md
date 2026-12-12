@@ -266,7 +266,40 @@ evidence about those wrong fixes, not about every wrong fix.
 
 ## CI / automation
 
-For unattended runs (see [#13](https://github.com/hindfix/hindfix/issues/13), a GitHub Action runner):
+### GitHub Action
+
+[hindfix/action](https://github.com/hindfix/action) runs hindfix on your own
+GitHub runners, by hand or on a schedule. Code never leaves the runner; the
+report lands in the run summary and as an artifact, and progress is kept on a
+`hindfix-state` branch so later runs skip validation.
+
+```yaml
+# .github/workflows/hindfix.yml
+on:
+  workflow_dispatch:
+  schedule: [{ cron: "0 3 * * 1" }]   # weekly
+permissions: { contents: write }      # for the hindfix-state branch
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }      # mining needs the full history
+      - uses: hindfix/action@v1
+        with:
+          agents: claude oracle noop  # default: oracle noop (free)
+          limit: "30"
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+```
+
+Inputs, outputs, state modes and security notes are in
+[its README](https://github.com/hindfix/action#readme).
+
+### Building blocks
+
+For other CI systems, or your own scripts:
 
 - **State directory.** `HINDFIX_STATE_DIR` replaces `./.hindfix` for every stage: tasks, runs, `meta.json`, validation logs, `repo` clone and the report files. A relative value is relative to the current directory. Point it at a checked-out state branch or a cache path.
 - **JSON summary.** `hindfix report --json summary.json` (also on `hindfix all`) writes the report's numbers, with any `--after-cutoff` / `--drop-weak` filter applied and recorded under `filters`:
@@ -624,7 +657,7 @@ your CI (GitHub Actions)                    dashboard
 | Score split at each model's training cutoff | done ([#20](https://github.com/hindfix/hindfix/issues/20)) |
 | Test strength per task, unverified passes | done ([#21](https://github.com/hindfix/hindfix/issues/21)) |
 | CI building blocks: `HINDFIX_STATE_DIR`, `report --json`, exit 3 on broken controls | done ([#13](https://github.com/hindfix/hindfix/issues/13)) |
-| GitHub Action runner | planned ([#13](https://github.com/hindfix/hindfix/issues/13)) |
+| GitHub Action runner ([hindfix/action](https://github.com/hindfix/action)) | done ([#13](https://github.com/hindfix/hindfix/issues/13)) |
 | Hosted dashboard with history and alerts | planned ([#14](https://github.com/hindfix/hindfix/issues/14)) |
 
 ### Security hardening
