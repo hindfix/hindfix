@@ -75,37 +75,41 @@ your own runs on your own machine or CI; don't put it in a shared service.
 
 Claude Code (Sonnet and Haiku) and OpenAI's Codex CLI (GPT-6.1 Terra, with a
 ChatGPT login) on [tomlkit](https://github.com/python-poetry/tomlkit), 30 bug
-fixes from its history, in Docker behind the network allowlist:
+fixes from its history, in Docker behind the network allowlist. Each agent ran
+the full set twice; both runs are shown (run 1 · run 2):
 
-| Agent | Bug report it was given | Resolved | Strong tests only | Cost | Median time |
+| Agent | Bug report it was given | Resolved | Strong tests only | Cost per run | Median time |
 | --- | --- | ---: | ---: | ---: | ---: |
-| codex (GPT-6.1 Terra) | symptom-only description (`describe`) | **24/30 (80%)** | 6/10 (60%) | ~$0.69 est. | 33.9 s |
-| claude (Sonnet) | symptom-only description (`describe`) | **21/30 (70%)** | 6/10 (60%) | $1.62 | 18.5 s |
-| haiku (Haiku) | symptom-only description (`describe`) | **21/30 (70%)** | 5/10 (50%) | $0.22 | 36.4 s |
-| claude (Sonnet) | the fix's commit message (two runs) | 26/30 and 27/30 (90%) | | | |
+| codex (GPT-6.1 Terra) | symptom-only description (`describe`) | **24 · 24 of 30** | 6 · 7 of 10 | ~$0.69 · ~$0.72 est. | 34 · 36 s |
+| haiku (Haiku) | symptom-only description (`describe`) | **21 · 24 of 30** | 5 · 7 of 10 | $0.22 · $0.23 | 36 · 30 s |
+| claude (Sonnet) | symptom-only description (`describe`) | **21 · 21 of 30** | 6 · 7 of 10 | $1.62 · $1.59 | 19 · 21 s |
+| claude (Sonnet) | the fix's commit message | 26 · 27 of 30 | | | |
 | oracle | applies the real fix: must be 100% | 30/30 (100%) | 10/10 | | |
 | noop | changes nothing: must be 0% | 0/30 (0%) | 0/10 | | |
 
 What the extra checks showed:
 
-- **Commit messages leak the fix.** Given the commit message, Claude fixed
-  27/30; given only the symptom, 21/30. With symptom-only descriptions
-  rewritten from the linked GitHub issue it fixed 9/16; from the commit, 12/14.
+- **Commit messages leak the fix.** Given the commit message, Sonnet fixed
+  26 and 27 of 30; given only the symptom, 21 both times. With symptom-only
+  descriptions rewritten from the linked GitHub issue it fixed 9/16; from the
+  commit, 12/14.
 - **Many tests are narrow.** `hindfix strength` found only 10 of the 30 tasks
   have tests that reject at least 80% of deliberately broken versions of the
-  real fix (19 weak, 1 unmeasured). 14 of Claude's 21 passes are on weak tasks,
-  so the report marks them unverified; on the 10 strong tasks it fixed 6.
-- **Codex scored highest, but only on weak tests.** It fixed 24/30, three more
-  than Sonnet, yet on the 10 tasks with strong tests the two tie at 6/10:
-  17 of its 24 passes are unverified. It did best on reports rewritten from
-  GitHub issues (13/16, against Sonnet's 9/16). Its cost is estimated from
-  tokens at OpenAI's API price for the model (`price`); Claude Code reports
-  its own.
-- **The cheaper model tied.** Haiku fixed 21/30 too, at about a seventh of
-  Sonnet's cost (API prices), though it took twice as long per task. They
-  solved 19 of the same bugs and 2 different ones each; on the strong tasks
-  Sonnet led by one, 6 to 5. That's one run of each, so a one-task gap is
-  noise. On this repo, the cheaper model is worth trying.
+  real fix (19 weak, 1 unmeasured). Most passes land on weak tasks, so the
+  report marks them unverified.
+- **On strong tests, all three tie.** Codex fixed the most overall (24 both
+  runs), but on the 10 tasks with strong tests every agent scored 6 or 5 in
+  run 1 and 7 in run 2. The overall gap between agents comes mostly from weak
+  tasks. Codex's cost is estimated from tokens at OpenAI's API price for the
+  model (`price`); Claude Code reports its own.
+- **Run-to-run noise is about three tasks.** Between its two runs each agent
+  changed result on 2 or 3 of the 30 tasks (Codex 2, Sonnet 2, Haiku 3), and
+  Haiku's total moved from 21 to 24. So a gap of 3 or fewer between two
+  single runs is not a real difference: run each agent more than once before
+  you compare.
+- **The cheapest model held its own.** Haiku matched or beat Sonnet in both
+  runs at about a seventh of the cost (API prices). On this repo, the cheaper
+  model is worth trying.
 
 The HTML report has the standings, every run's score, a task-by-task grid with
 each patch and log, and the caveats.
@@ -115,16 +119,18 @@ each patch and log, and the caveats.
 10 valid tasks from [unjs/ufo](https://github.com/unjs/ufo) (TypeScript, vitest,
 pnpm), in Docker behind the network allowlist. oracle 10/10, noop 0/10.
 
-| Agent | Bug report it was given | Resolved | Strong tests only |
-| --- | --- | ---: | ---: |
-| claude (Sonnet) | symptom-only description (`describe`) | **10/10** | 5/5 |
-| claude (Sonnet) | the fix's commit message | 9/10 | 4/5 |
+| Agent | Bug report it was given | Resolved | Strong tests only | Cost | Median time |
+| --- | --- | ---: | ---: | ---: | ---: |
+| haiku (Haiku) | symptom-only description (`describe`) | **10/10** | 5/5 | $0.03 | 15 s |
+| codex (GPT-6.1 Terra) | symptom-only description (`describe`) | **10/10** | 5/5 | ~$0.15 est. | 32 s |
+| claude (Sonnet) | symptom-only description (`describe`) | **10/10** | 5/5 | $0.25 | 10 s |
+| claude (Sonnet) | the fix's commit message | 9/10 | 4/5 | | |
 
-The symptom-only run cost $0.25 for all ten, about 10 seconds a task. Unlike
-tomlkit, hiding the commit message didn't lower the score here (one run each,
-so 9 vs 10 is within noise). Test strength: 5 strong tasks, 4 weak,
-1 unmeasured (its fix had no lines to vary), so 4 of the 10 passes are
-unverified.
+All three agents fixed every bug, so ufo's ten tasks are too easy to tell them
+apart; the cheapest did as well as the rest. Unlike tomlkit, hiding the commit
+message didn't lower the score (one run each, so 9 vs 10 is within noise).
+Test strength: 5 strong tasks, 4 weak, 1 unmeasured (its fix had no lines to
+vary), so 4 of the 10 passes are unverified.
 
 ## How it works
 
