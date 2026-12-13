@@ -527,7 +527,11 @@ Two optional steps, both in `[sandbox]`:
   (oracle and noop, controls exact on both runtimes): unjs/ufo's 10 tasks took
   1.38x as long under gVisor (28 min against 20 min, mostly pnpm installs),
   10 tomlkit tasks 1.08x (7 min 48 s against 7 min 12 s), and hindfix's Docker
-  test suite 1.5x (5 min 12 s against 3 min 28 s).
+  test suite 1.5x (5 min 12 s against 3 min 28 s). A real agent run is just as good: Claude
+  Code (Haiku) fixed all 10 ufo bugs under gVisor, as on the default runtime,
+  for $0.033, about 1.24x as long per task. Recommended whenever you run agents
+  you don't fully trust; it stays opt-in because it has to be installed in the
+  VM.
 
 **The local backend is not a sandbox.** An agent there runs as you: it can read
 and change anything you can, use the network, and read `.hindfix/tasks`, which
@@ -709,7 +713,6 @@ a Colima VM that sees only `~/.cache/hindfix` and that only hindfix uses
 
 | Step | What it closes | Size | Issue |
 | --- | --- | --- | --- |
-| gVisor on by default for untrusted agents, once measured on more repos | Linux kernel exploits: each container gets its own user-space kernel | small | [#2](https://github.com/hindfix/hindfix/issues/2) |
 | User-namespace remapping in Docker | Root inside the container being root in the VM after an escape | small–medium | [#3](https://github.com/hindfix/hindfix/issues/3) |
 
 ## Caveats
