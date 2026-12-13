@@ -340,6 +340,9 @@ class Result:
     log_path: str | None = None
     patch_path: str | None = None
     sandbox: str = "local"  # backend the agent ran under: local | docker
+    # container runtime on the docker backend: "default" (Docker's) or "gvisor";
+    # results written before this field existed read as "default"
+    runtime: str = "default"
 
     def to_json(self) -> str:
         return json.dumps(asdict(self))

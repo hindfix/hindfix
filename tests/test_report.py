@@ -314,6 +314,49 @@ def test_sandbox_caveat_follows_backend():
     assert report._with_sandbox_caveat([], {"local", "docker"})[-1][1].startswith("Mixed")
 
 
+def test_result_records_runtime_and_old_results_read_default():
+    assert Result.from_dict({"run_id": "r", "task_id": "t", "agent": "a"}).runtime == "default"
+    r = Result(run_id="r", task_id="t", agent="a", sandbox="docker", runtime="gvisor")
+    assert Result.from_dict(__import__("json").loads(r.to_json())).runtime == "gvisor"
+
+
+def _docker_runs(runtimes: dict[str, list[str]]) -> None:
+    """Fixture state, then a run where each agent's results (one per task) ran
+    on the docker backend with the given runtimes."""
+    build_fixture_state()
+    tasks = [f"toy__{n:08d}" for n in (1, 2, 3)]
+    results = [Result(run_id="20260103T000000Z", task_id=t, agent=a, f2p_total=1, sandbox="docker",
+                      runtime=rts[i % len(rts)], duration_s=1.0)
+               for a, rts in runtimes.items() for i, t in enumerate(tasks)]
+    _write_run("20260103T000000Z", results)
+
+
+def test_report_shows_container_runtime(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    _docker_runs({"claude": ["gvisor"], "codex": ["gvisor"]})
+    md_path, html_path = report.write_report()
+    md, html = md_path.read_text(), html_path.read_text()
+    assert "- **Container runtime:** gVisor (runsc) for all agents" in md
+    assert "<dt>Container runtime</dt><dd>gVisor (runsc) for all agents</dd>" in html
+    assert "user-space kernel" in md  # the gVisor caveat
+    ctx = report.build_context(Path(".hindfix"))
+    assert report.summary_dict(ctx)["agents"]["claude"]["runtimes"] == ["gvisor"]
+    assert report.summary_dict(ctx)["agents"]["oracle"]["runtimes"] == []  # controls: not reported
+
+
+def test_report_runtime_mixed_and_default(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    _docker_runs({"claude": ["default", "gvisor"], "codex": ["default"]})
+    md = report.write_report()[0].read_text()
+    assert ("- **Container runtime:** claude: Docker's default (runc) and gVisor (runsc) (mixed); "
+            "codex: Docker's default (runc)") in md
+
+
+def test_no_runtime_line_without_docker_results(state: Path):
+    md = report.write_report()[0].read_text()  # the fixture's agents ran on local
+    assert "Container runtime" not in md and "user-space kernel" not in md
+
+
 def test_empty_state(tmp_path: Path, monkeypatch):
     monkeypatch.chdir(tmp_path)  # no meta, no tasks, no runs
     md_path, html_path = report.write_report()

@@ -325,6 +325,7 @@ h3 { margin: 0 0 12px; font-size: 17px; }
         </dd>
         <dt>Runs included</dt>
         <dd>{% if run_ids %}{% for r in run_ids %}<code>{{ r }}</code>{% if not loop.last %} {% endif %}{% endfor %}{% else %}none{% endif %}</dd>
+        {% if runtime_line %}<dt>Container runtime</dt><dd>{{ runtime_line }}</dd>{% endif %}
         <dt>Generated</dt><dd>{{ generated_at }}</dd>
       </dl>
     </div>

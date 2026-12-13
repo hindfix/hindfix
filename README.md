@@ -315,12 +315,12 @@ For other CI systems, or your own scripts:
    "agents": {"claude": {"resolved": 7, "total": 10, "pct": 70.0, "cost_usd": 4.2, "cost_known": 10,
                          "cost_estimated": false, "cost_estimated_count": 0, "cost_estimated_usd": null,
                          "tokens": 812000, "tokens_in": 790000, "tokens_cached": 650000, "tokens_out": 22000,
-                         "median_s": 95.3}},
+                         "median_s": 95.3, "runtimes": ["gvisor"]}},
    "controls_ok": true, "control_problems": [], "tasks": 10,
    "filters": {"after_cutoff": false, "drop_weak": false, "weak_below": 0.8, "cutoff_threshold": null}}
   ```
 
-  `cost_usd` sums the costs that are known (`cost_known` results), reported or [estimated](#agents) from tokens at the agent's `price` (`cost_estimated` is true when any part is, `cost_estimated_usd` is that part), and is `null` when none is; token totals are `null` when no result has them; `median_s` is `null` for an agent with no results.
+  `cost_usd` sums the costs that are known (`cost_known` results), reported or [estimated](#agents) from tokens at the agent's `price` (`cost_estimated` is true when any part is, `cost_estimated_usd` is that part), and is `null` when none is; token totals are `null` when no result has them; `median_s` is `null` for an agent with no results. `runtimes` lists the container runtimes (`"default"`, `"gvisor"`) the agent's reported docker results ran on; empty for oracle and noop and for local results. The report header shows the same as "Container runtime".
 - **Exit codes** of `report` and `all`: `0` success; `2` bad usage or config (unknown option, malformed `hindfix.toml`); `3` a control check failed: oracle resolved fewer than all its tasks, or noop resolved any. Controls that were not run are not a failure. Each problem is printed on stderr as `control check failed: ...`, and the report and JSON are still written. `--no-fail-on-controls` keeps exit `0`.
 
 ## Configuration

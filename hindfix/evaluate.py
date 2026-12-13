@@ -219,7 +219,7 @@ def run_one(
 ) -> Result:
     # with hints the result is scored as a separate entrant, e.g. claude+hints
     result = Result(run_id=run_id, task_id=task.task_id, agent=agent.name + ("+hints" if hints else ""),
-                    sandbox=sb.name)
+                    sandbox=sb.name, runtime=getattr(sb, "runtime", "default"))
     result.f2p_total, result.p2p_total = len(task.fail_to_pass), len(task.pass_to_pass)
     name = run_artifact_name(task.task_id, result.agent)
     agent_log, eval_log = TextLog(), TextLog()

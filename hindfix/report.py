@@ -67,13 +67,19 @@ SANDBOX_LOCAL = (
     "don't trust as unverified; run them with `--sandbox docker`."
 )
 SANDBOX_DOCKER = (
-    "Agents ran in a container per task, as an unprivileged user with no capabilities, seeing only the "
-    "workspace, the prompt, its venv and a throwaway HOME: not the host, not hindfix's task files or the "
-    "real fix. The network stays open, because agents call their APIs: an agent could still download a "
-    "public repository's later history, and hindfix does not prevent that (set `network = \"none\"` for "
-    "agents that work offline). The agent's own source changes run inside the test process, as they must, "
-    "so a patch that tampers with test reporting is possible in principle; patches are kept for inspection."
+    "Agents ran in a container per task, with no capabilities, seeing only the workspace, the prompt, its "
+    "venv and a throwaway HOME: not the host, not hindfix's task files or the real fix. With the default "
+    "`network = \"allowlist\"` an agent reaches only its own API hosts while it works (registries only "
+    "while installing, nothing during tests); with `network = \"bridge\"` it can reach anything, such as a "
+    "public repository's later history. The agent's own source changes run inside the test process, as "
+    "they must, so a patch that tampers with test reporting is possible in principle; patches are kept for "
+    "inspection."
 )
+SANDBOX_GVISOR = (
+    "Containers marked gVisor ran on gVisor's user-space kernel (`[sandbox] runtime = \"gvisor\"`), so a "
+    "Linux kernel exploit would have had to break gVisor first; the others shared the Docker VM's kernel."
+)
+RUNTIME_LABELS = {"default": "Docker's default (runc)", "gvisor": "gVisor (runsc)"}
 
 
 def _is_builtin(agent: str) -> bool:
@@ -95,11 +101,36 @@ def _local_warning(history: dict) -> str:
             "Treat these scores as unverified; rerun on the docker backend.")
 
 
-def _with_sandbox_caveat(caveats: list, backends: set[str]) -> list:
+def _agent_runtimes(latest: dict) -> dict[str, list[str]]:
+    """Agent -> the container runtimes its reported (latest) docker results ran
+    on. Agents under test only; local results have no container runtime."""
+    out: dict[str, set[str]] = {}
+    for (_, agent), (_, r) in latest.items():  # values: (run_id, Result)
+        if r.sandbox == "docker" and not _is_builtin(agent):
+            out.setdefault(agent, set()).add(r.runtime or "default")
+    return {a: sorted(v) for a, v in sorted(out.items())}
+
+
+def _runtime_line(by_agent: dict[str, list[str]]) -> str:
+    """One line for the report header: which container runtime the agents ran on."""
+    if not by_agent:
+        return ""
+    kinds = {tuple(v) for v in by_agent.values()}
+    if len(kinds) == 1 and len(next(iter(kinds))) == 1:
+        return f"{RUNTIME_LABELS.get(next(iter(kinds))[0], next(iter(kinds))[0])} for all agents"
+    parts = []
+    for a, v in by_agent.items():
+        parts.append(f"{a}: " + (" and ".join(RUNTIME_LABELS.get(x, x) for x in v) + " (mixed)"
+                                 if len(v) > 1 else RUNTIME_LABELS.get(v[0], v[0])))
+    return "; ".join(parts)
+
+
+def _with_sandbox_caveat(caveats: list, backends: set[str], gvisor: bool = False) -> list:
     if backends == {"docker"}:
-        text = SANDBOX_DOCKER
+        text = SANDBOX_DOCKER + (" " + SANDBOX_GVISOR if gvisor else "")
     elif "docker" in backends:
-        text = "Mixed runs. " + SANDBOX_DOCKER + " Some results ran on the local backend: " + SANDBOX_LOCAL
+        text = ("Mixed runs. " + SANDBOX_DOCKER + (" " + SANDBOX_GVISOR if gvisor else "")
+                + " Some results ran on the local backend: " + SANDBOX_LOCAL)
     else:
         text = SANDBOX_LOCAL
     return [*caveats, ("Sandbox", text)]
@@ -622,6 +653,7 @@ def build_context(out_dir: Path, cutoffs: dict[str, str] | None = None, after_cu
         history = {k: v for k, v in history.items() if k[0] not in weak_ids}
 
     latest = {k: v[-1] for k, v in history.items()}
+    agent_runtimes = _agent_runtimes(latest)
 
     agents = sorted({agent for _, agent in latest})
     reported: list[Task] = [t for t in valid if any((t.task_id, a) in latest for a in agents)]
@@ -766,8 +798,11 @@ def build_context(out_dir: Path, cutoffs: dict[str, str] | None = None, after_cu
                     "cutoff_threshold": cutoff_filter["threshold"] if cutoff_filter else None},
         "empty_message": empty_message,
         "caveats": _with_sandbox_caveat(_with_statement_caveat(CAVEATS, reported),
-                                        {r.sandbox for _, r in latest.values() if not _is_builtin(r.agent)}),
+                                        {r.sandbox for _, r in latest.values() if not _is_builtin(r.agent)},
+                                        gvisor=any("gvisor" in v for v in agent_runtimes.values())),
         "local_warning": _local_warning(history),
+        "agent_runtimes": agent_runtimes,
+        "runtime_line": _runtime_line(agent_runtimes),
     }
 
 
@@ -852,6 +887,8 @@ def render_markdown(ctx: dict) -> str:
     for reason, n in ctx["reasons"]:
         L.append(f"  - {_md(reason)}: {n}")
     L.append(f"- **Runs included:** {', '.join(ctx['run_ids']) if ctx['run_ids'] else 'none'}")
+    if ctx["runtime_line"]:
+        L.append(f"- **Container runtime:** {_md(ctx['runtime_line'])}")
     L.append(f"- **Generated:** {ctx['generated_at']}")
     L.append("")
 
@@ -973,7 +1010,8 @@ def summary_dict(ctx: dict) -> dict:
                       "cost_estimated": r.cost_estimated > 0, "cost_estimated_count": r.cost_estimated,
                       "cost_estimated_usd": r.cost_estimated_usd,
                       "tokens": r.tokens_total, "tokens_in": r.tokens_in, "tokens_cached": r.tokens_cached,
-                      "tokens_out": r.tokens_out, "median_s": r.median_s}
+                      "tokens_out": r.tokens_out, "median_s": r.median_s,
+                      "runtimes": ctx["agent_runtimes"].get(r.agent, [])}
             for r in ctx["scoreboard"]
         },
         "controls_ok": not problems,

@@ -155,6 +155,8 @@ def test_e2e_oracle_noop_fake_on_docker(validated_docker, monkeypatch):
     res = {r.agent: r for r in models.load_results(run_dir)}
 
     assert res["oracle"].resolved, res["oracle"].error
+    assert {r.sandbox for r in res.values()} == {"docker"}
+    assert {r.runtime for r in res.values()} == {RT}  # recorded per result
     assert not res["noop"].resolved and res["noop"].f2p_passed == 0
     r = res["fake-fix"]
     log = (run_dir / r.log_path).read_text()

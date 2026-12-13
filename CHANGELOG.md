@@ -12,11 +12,17 @@
   gVisor (`runsc`). hindfix checks the daemon has it before starting. Commands
   run as gVisor's root there (Colima's file sharing needs it); the network
   proxy stays on Docker's default runtime.
+- Each result records its container runtime (`runtime`: `"default"` or
+  `"gvisor"`; older results read as `"default"`). The report header shows a
+  "Container runtime" line, the caveats note gVisor, and `report --json` lists
+  each agent's `runtimes`.
 - `scripts/colima-hindfix.sh`: creates that VM, and with `GVISOR=1` installs a
   checksum-verified gVisor release in it.
 
 ### Fixed
 
+- The report's Docker sandbox caveat still said the network stays open; it now
+  describes the per-phase allowlist (default) and `network = "bridge"`.
 - Every task was flagged `reaped:1` on the docker backend: the container's own
   keepalive process was counted as a leftover. It no longer is.
 

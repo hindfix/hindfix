@@ -110,6 +110,7 @@ class Sandbox(abc.ABC):
     # agents must not run them again at act time.
     bakes_setup: bool = False
     name: str = "local"
+    runtime: str = "default"  # [sandbox] runtime; recorded in each Result
     # True when the backend can keep credentials out of the agent (set_phase inject)
     injects: bool = False
 
