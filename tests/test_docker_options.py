@@ -35,8 +35,13 @@ def fake_docker(tmp_path, monkeypatch):
                    'echo "context not found" >&2; exit 1\n')
     exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.delenv("DOCKER_HOST", raising=False)
-    monkeypatch.delenv("DOCKER_CONTEXT", raising=False)
+    # setenv first, so monkeypatch restores these at teardown even when they
+    # were unset: use_docker_context writes os.environ directly, and a
+    # DOCKER_CONTEXT left behind would point every later test's docker at a
+    # context that may not exist
+    for var in ("DOCKER_HOST", "DOCKER_CONTEXT"):
+        monkeypatch.setenv(var, "")
+        monkeypatch.delenv(var)
 
 
 def test_context_selected(fake_docker):
@@ -55,3 +60,8 @@ def test_environment_wins(fake_docker, monkeypatch, var):
     monkeypatch.setenv(var, "unix:///elsewhere.sock" if var == "DOCKER_HOST" else "mine")
     use_docker_context("colima-missing")  # not even checked
     assert os.environ.get("DOCKER_CONTEXT") == (None if var == "DOCKER_HOST" else "mine")
+
+
+def test_context_does_not_leak_into_later_tests():
+    """Runs after the tests above (file order): none of them left a context set."""
+    assert os.environ.get("DOCKER_CONTEXT") != "colima-hindfix"
