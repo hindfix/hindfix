@@ -3,6 +3,11 @@
 #
 #   scripts/colima-hindfix.sh            # create/start the "hindfix" profile
 #   GVISOR=1 scripts/colima-hindfix.sh   # also install gVisor (runsc) in it
+#   USERNS=1 scripts/colima-hindfix.sh   # also remap container uids (userns-remap)
+#
+# The two combine (GVISOR=1 USERNS=1). USERNS=1 turns off Colima's containerd
+# image store in this VM (Docker can't remap uids with it), so images are
+# rebuilt once.
 #
 # The VM sees only ~/.cache/hindfix from this Mac (where hindfix puts its
 # workspaces), and holds no other project's containers or images. Then add to
@@ -53,22 +58,43 @@ if [[ "${GVISOR:-0}" == 1 ]]; then
     sudo python3 -c 'import tarfile; tarfile.open(\"gvisor.tar.bz2\").extractall(\"/usr/local/bin\", filter=\"data\")'
     sudo chown -R root:root /usr/local/bin/runsc /usr/local/bin/containerd-shim-runsc-v1 /usr/local/bin/gvisor-bin
     cd /; rm -rf \$d; runsc --version | head -1"
-  # register it with the VM's Docker (Colima writes daemon.json from this file)
-  python3 - "$CONF" <<'EOF'
-import re, sys
+fi
+
+# the VM's Docker settings (Colima writes daemon.json from colima.yaml)
+if [[ "${GVISOR:-0}" == 1 || "${USERNS:-0}" == 1 ]]; then
+  GVISOR=${GVISOR:-0} USERNS=${USERNS:-0} python3 - "$CONF" <<'EOF'
+import os, re, sys
 path = sys.argv[1]
 text = open(path).read()
-block = "docker:\n  runtimes:\n    runsc:\n      path: /usr/local/bin/runsc\n"
-if "path: /usr/local/bin/runsc" not in text:
-    new, n = re.subn(r"^docker: \{\}\n", block, text, count=1, flags=re.M)
-    if n != 1:
-        sys.exit(f"{path}: its docker: section is not empty; add the runsc runtime by hand:\n{block}")
-    open(path, "w").write(new)
+want = []
+if os.environ["GVISOR"] == "1":
+    want.append("  runtimes:\n    runsc:\n      path: /usr/local/bin/runsc\n")
+if os.environ["USERNS"] == "1":
+    want.append("  userns-remap: default\n  features:\n    containerd-snapshotter: false\n")
+m = re.search(r"^docker:(?: \{\})?\n((?:  .*\n)*)", text, flags=re.M)
+if not m:
+    sys.exit(f"{path}: no docker: section found; add by hand:\n" + "".join(want))
+body = m.group(1)
+for block in want:
+    key = block.split(":")[0].strip()
+    if re.search(rf"^  {re.escape(key)}:", body, flags=re.M):
+        if block not in body:
+            sys.exit(f"{path}: docker.{key} is already set differently; set it by hand:\n{block}")
+        continue
+    body += block
+open(path, "w").write(text[:m.start()] + "docker:\n" + body + text[m.end():])
 EOF
   colima restart -p "$PROFILE"
+fi
+if [[ "${GVISOR:-0}" == 1 ]]; then
   docker --context "colima-$PROFILE" info --format '{{json .Runtimes}}' | grep -q '"runsc"' \
     || { echo "Docker in the VM did not pick up runsc" >&2; exit 1; }
   docker --context "colima-$PROFILE" run --rm --runtime runsc busybox uname -r
+fi
+if [[ "${USERNS:-0}" == 1 ]]; then
+  docker --context "colima-$PROFILE" info --format '{{.SecurityOptions}}' | grep -q 'name=userns' \
+    || { echo "Docker in the VM did not turn on userns-remap" >&2; exit 1; }
+  echo "userns-remap on: container root is an unprivileged uid in the VM"
 fi
 
 # `colima start -p` makes its context the current one; put the old one back

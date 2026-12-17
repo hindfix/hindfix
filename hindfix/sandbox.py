@@ -749,6 +749,14 @@ class DockerSandbox(Sandbox):
         self._keepalive: int | None = None  # pid of the open container's keepalive
         self._check_daemon()
         self._check_runtime()
+        # The daemon may remap container uids (userns-remap, README "Hardening the
+        # Docker VM"). gVisor containers opt out: gVisor's file proxy would then
+        # run as an unmapped uid and lose write access to long-lived mounts such
+        # as the shared pip cache, and gVisor already keeps the VM's kernel (and
+        # its root) out of reach. Docker's default runtime keeps the remapping.
+        self.userns_remap = self._daemon_remaps_users()
+        if self._rt and self.userns_remap:
+            self._rt = [*self._rt, "--userns=host"]
         self.python, self.network = python, network
         # network = "allowlist": the container gets no route out but an HTTPS proxy
         # that lets through the current phase's hosts only (see netproxy.py,
@@ -794,6 +802,14 @@ class DockerSandbox(Sandbox):
         if r.returncode != 0 or not r.stdout.strip():
             why = next((ln.strip() for ln in r.stderr.splitlines() if ln.strip()), "")
             raise DockerUnavailable("can't reach the Docker daemon" + (f" ({why[:200]})" if why else ""))
+
+    def _daemon_remaps_users(self) -> bool:
+        r = self._docker("info", "--format", "{{json .SecurityOptions}}", timeout=30, check=False)
+        try:
+            opts = json.loads(r.stdout or "[]") or []
+        except ValueError:
+            return False
+        return any("name=userns" in str(o) for o in opts)
 
     def _check_runtime(self) -> None:
         """Raise DockerUnavailable if [sandbox] runtime names one the daemon lacks."""

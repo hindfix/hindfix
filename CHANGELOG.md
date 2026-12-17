@@ -12,6 +12,10 @@
   gVisor (`runsc`). hindfix checks the daemon has it before starting. Commands
   run as gVisor's root there (Colima's file sharing needs it); the network
   proxy stays on Docker's default runtime.
+- User-namespace remapping: `USERNS=1 scripts/colima-hindfix.sh` turns on
+  `userns-remap` in the hindfix VM (and turns off Colima's containerd image
+  store, which can't be used with it). hindfix detects it; gVisor containers
+  opt out with `--userns=host`.
 - Each result records its container runtime (`runtime`: `"default"` or
   `"gvisor"`; older results read as `"default"`). The report header shows a
   "Container runtime" line, the caveats note gVisor, and `report --json` lists
@@ -21,6 +25,8 @@
 
 ### Fixed
 
+- A test left `DOCKER_CONTEXT` set for the rest of the run, which broke image
+  builds in the weekly Docker CI job.
 - The report's Docker sandbox caveat still said the network stays open; it now
   describes the per-phase allowlist (default) and `network = "bridge"`.
 - Every task was flagged `reaped:1` on the docker backend: the container's own

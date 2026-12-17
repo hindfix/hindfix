@@ -41,6 +41,22 @@ def test_runtime_is_the_configured_one(sb):
     assert ("gvisor" in r.stdout) == (RT == "gvisor"), r.stdout
 
 
+def test_userns_remap_when_the_daemon_has_it(sb):
+    """userns-remap in the daemon: on Docker's default runtime, container root
+    is an unprivileged uid range in the VM. gVisor containers opt out
+    (--userns=host): gVisor keeps the VM's kernel out of reach instead."""
+    with sb.workspace() as ws:
+        r = sb.run("cat /proc/self/uid_map", ws.workspace, sb.env(ws), timeout=30)
+    assert r.exit_code == 0, r.stderr
+    first = r.stdout.split()[:2]  # "<inside> <outside> <count>"
+    if sb.userns_remap and RT == "default":
+        assert first[0] == "0" and first[1] != "0", r.stdout
+    elif RT == "gvisor":
+        assert "--userns=host" in sb._rt or not sb.userns_remap
+    else:
+        assert first == ["0", "0"], r.stdout
+
+
 @pytest.mark.skipif(RT != "gvisor", reason="gVisor only")
 def test_gvisor_refuses_to_go_back_online(sb):
     """gVisor can't reattach a network: leaving the tests phase is an error,

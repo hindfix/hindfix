@@ -532,6 +532,16 @@ Two optional steps, both in `[sandbox]`:
   for $0.033, about 1.24x as long per task. Recommended whenever you run agents
   you don't fully trust; it stays opt-in because it has to be installed in the
   VM.
+- **User-namespace remapping.** `USERNS=1 scripts/colima-hindfix.sh` turns on
+  Docker's `userns-remap` in that VM, so root inside a container on Docker's
+  default runtime is an unprivileged uid range in the VM (uid 100000 and up),
+  not the VM's root. It turns off Colima's containerd image store there (Docker
+  can't remap with it), so images are rebuilt once. Nothing to set in
+  `hindfix.toml`: hindfix notices it. gVisor containers opt out
+  (`--userns=host`): gVisor already keeps the VM's kernel out of reach, and
+  under remapping its file proxy loses write access to long-lived mounts such
+  as the shared pip cache. With both on (`GVISOR=1 USERNS=1`), agents run on
+  gVisor and hindfix's network proxy on remapped runc.
 
 **The local backend is not a sandbox.** An agent there runs as you: it can read
 and change anything you can, use the network, and read `.hindfix/tasks`, which
@@ -707,13 +717,10 @@ only while installing, the model API only while the agent works, nothing while
 tests run; [#17](https://github.com/hindfix/hindfix/issues/17)), credential injection (the proxy holds the
 model API key and allows only the API's own endpoints; [#5](https://github.com/hindfix/hindfix/issues/5)),
 a Colima VM that sees only `~/.cache/hindfix` and that only hindfix uses
-(`docker_context`, [#1](https://github.com/hindfix/hindfix/issues/1)), and an optional gVisor runtime
-(`runtime = "gvisor"`, [#2](https://github.com/hindfix/hindfix/issues/2)). See
-[Hardening the Docker VM](#hardening-the-docker-vm). Next (tracked as issues with the `security` label):
-
-| Step | What it closes | Size | Issue |
-| --- | --- | --- | --- |
-| User-namespace remapping in Docker | Root inside the container being root in the VM after an escape | small–medium | [#3](https://github.com/hindfix/hindfix/issues/3) |
+(`docker_context`, [#1](https://github.com/hindfix/hindfix/issues/1)), an optional gVisor runtime
+(`runtime = "gvisor"`, [#2](https://github.com/hindfix/hindfix/issues/2)), and optional user-namespace
+remapping in that VM ([#3](https://github.com/hindfix/hindfix/issues/3)). See
+[Hardening the Docker VM](#hardening-the-docker-vm). Further ideas go in issues with the `security` label.
 
 ## Caveats
 
